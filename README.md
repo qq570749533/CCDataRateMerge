@@ -1,4 +1,4 @@
-# sim补丁（CCDataRateMerge）
+# 数据切换补丁（CCDataRateMerge）
 
 把控制中心里 SIM 切换与 5G/4G 速率切换两个模块合并到一个包。
 

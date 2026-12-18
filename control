@@ -1,10 +1,10 @@
 Package: com.ccdatarate
-Name: sim补丁
+Name: 数据切换补丁
 Version: 1.0
 Section: Tweaks
 Maintainer: 一个人的冬季
 Depends: firmware (>= 15.0), mobilesubstrate, com.opa334.ccsupport
 Pre-Depends: rootless-compat(>= 0.9)
 Architecture: iphoneos-arm64e
-Description: sim补丁
+Description: 数据切换补丁
 Author: 一个人的冬季
