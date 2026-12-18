@@ -1,9 +1,9 @@
-# CC 数据速率切换（CCDataRateMerge）
+# sim补丁（CCDataRateMerge）
 
 把控制中心里 SIM 切换与 5G/4G 速率切换两个模块合并到一个包。
 
 - 包名：`com.ccdatarate`
-- 版本：`1.1-34`
+- 版本：`1.0`
 - 注入进程：`SpringBoard`、`Preferences`（过滤器见 `CCDataRateMerge.plist`）
 - 架构：`arm64e`（rootless / roothide）
 - 最低系统：iOS 15.0
