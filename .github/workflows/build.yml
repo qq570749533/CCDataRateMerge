@@ -1,0 +1,63 @@
+name: Build CCDataRateMerge
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装工具链
+        run: |
+          brew install ldid dpkg xz
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+          echo "$HOME/theos/bin" >> $GITHUB_PATH
+
+      - name: 准备 Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/theos-sdks
+          git -C /tmp/theos-sdks sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$HOME/theos/sdks"
+          cp -R /tmp/theos-sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+          ls "$HOME/theos/sdks"
+
+      - name: 编译打包
+        run: |
+          make clean || true
+          make package FINALPACKAGE=1
+
+      - name: 规范签名（SHA256 ad-hoc）
+        run: |
+          DYLIB=.theos/_/Library/MobileSubstrate/DynamicLibraries/CCDataRateMerge.dylib
+          codesign -f -s - --digest-algorithm sha256 -i CCDataRateMerge.dylib "$DYLIB"
+          codesign -dv --verbose=2 "$DYLIB" 2>&1 | head -12
+
+      - name: 校验架构
+        run: |
+          DYLIB=.theos/_/Library/MobileSubstrate/DynamicLibraries/CCDataRateMerge.dylib
+          python3 - "$DYLIB" <<'PY'
+          import struct, sys
+          d = open(sys.argv[1], 'rb').read()
+          magic, cputype, cpusubtype = struct.unpack('<Iii', d[:12])
+          print('magic 0x%x cputype 0x%x cpusubtype 0x%x' % (magic, cputype & 0xffffffff, cpusubtype & 0xffffffff))
+          assert cputype & 0xffffffff == 0x100000c, 'not arm64e'
+          print('arm64e OK')
+          PY
+
+      - name: 用 xz -9 重新压缩
+        run: |
+          DEB=$(ls packages/*.deb | head -1)
+          dpkg-deb --root-owner-group -Zxz -z9 -b .theos/_ "${DEB%.deb}-xz.deb"
+          rm -f "$DEB"
+          dpkg-deb -c "${DEB%.deb}-xz.deb"
+          ls -la packages/
+
+      - name: 取出产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc-datarate-deb
+          path: packages/*.deb
