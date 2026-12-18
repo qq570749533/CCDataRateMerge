@@ -22,30 +22,12 @@ static void cc_appendRateItems(id self);
 
 #pragma mark - 工具
 
-// ivar 按名字缓存：Ivar 指针在声明类与子类间共用，避免循环里反复 class_getInstanceVariable
-static NSMutableDictionary *sIvarCache = nil;
-
-static Ivar cc_cachedIvar(Class cls, const char *name) {
-    if (!sIvarCache) sIvarCache = [[NSMutableDictionary alloc] init];
-    NSString *key = [NSString stringWithUTF8String:name];
-    NSValue *cached = sIvarCache[key];
-    if (cached) return (Ivar)cached.pointerValue;
-    Ivar iv = class_getInstanceVariable(cls, name);
-    if (iv) {
-        const char *type = ivar_getTypeEncoding(iv);
-        if (type && type[0] == '@') {
-            sIvarCache[key] = [NSValue valueWithPointer:iv];
-        } else {
-            iv = nil;
-        }
-    }
-    return iv;
-}
-
 static id ivarObj(id obj, const char *name) {
     @try {
-        Ivar iv = cc_cachedIvar([obj class], name);
+        Ivar iv = class_getInstanceVariable([obj class], name);
         if (!iv) return nil;
+        const char *type = ivar_getTypeEncoding(iv);
+        if (!type || type[0] != '@') return nil;
         return object_getIvar(obj, iv);
     } @catch (__unused NSException *e) { return nil; }
 }
@@ -54,23 +36,13 @@ static NSString *cls(id o) { return o ? NSStringFromClass([o class]) : @"(nil)";
 static BOOL hitRate(NSString *s) { return s && [[s lowercaseString] containsString:@"cellularrate"]; }
 static BOOL hitData(NSString *s)  { return s && [[s lowercaseString] containsString:@"switchdata"]; }
 
-// Data 类判定按类名缓存：菜单重建高频触发，避免每次沿父类链重复匹配
-static NSMutableDictionary *sDataClassCache = nil;
-
 static BOOL cc_isDataInstance(id self) {
     @try {
         Class c = [self class];
-        NSString *cn = NSStringFromClass(c);
-        if (!sDataClassCache) sDataClassCache = [[NSMutableDictionary alloc] init];
-        NSNumber *cached = sDataClassCache[cn];
-        if (cached) return cached.boolValue;
-        BOOL ok = NO;
         while (c) {
-            if (hitData(NSStringFromClass(c))) { ok = YES; break; }
+            if (hitData(NSStringFromClass(c))) return YES;
             c = class_getSuperclass(c);
         }
-        sDataClassCache[cn] = @(ok);
-        return ok;
     } @catch (__unused NSException *e) {}
     return NO;
 }
@@ -339,21 +311,12 @@ static void cc_installCtlHooks(void) {
 // 口径：只读返回层剔除 Rate 标识/行 + 显示层隐藏 cell、行高归零；
 // 不写 self 的 NSMutableArray/NSMutableDictionary，不碰 repopulate/viewWillAppear。
 
-// 从 PSSpecifier 的 _properties 字典读模块标识（键数组上提为静态常量，避免逐条分配）
-static const NSArray *cc_specIdentKeys(void) {
-    static NSArray *keys;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        keys = @[@"EvoCenterModuleIdentifier", @"identifier", @"moduleIdentifier"];
-    });
-    return keys;
-}
-
+// 从 PSSpecifier 的 _properties 字典读模块标识
 static NSString *cc_specModuleIdent(id sp) {
     @try {
         id props = ivarObj(sp, "_properties");
         if ([props isKindOfClass:[NSDictionary class]]) {
-            for (NSString *k in cc_specIdentKeys()) {
+            for (NSString *k in @[@"EvoCenterModuleIdentifier", @"identifier", @"moduleIdentifier"]) {
                 id v = [(NSDictionary *)props objectForKey:k];
                 if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
             }

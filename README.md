@@ -44,4 +44,4 @@ make package FINALPACKAGE=1
 包内 `CCCellularRateModule`、`CCSwitchDataModule` 两个 `.bundle` 模块和 `CCCellularRateTool` 为 Netskao 上游二进制，源码不在本仓库；本仓库只包含自研合并 hook。
 
 ## 变更记录
-- 保守优化（行为与功能不变）：ivar 按名字缓存、Data 类判定按类名缓存、specifier 标识键数组静态化，减少菜单重建/视图遍历里的重复 runtime 查询与字符串分配。
+- 回退上一轮保守优化（修复安全模式回归）：ivar 解析按类名跨类复用 Ivar 会读到错误 ivar 偏移，触发崩溃；已恢复为基线逐对象 `class_getInstanceVariable` 取法，行为与原始 1.1-34 出包一致。
