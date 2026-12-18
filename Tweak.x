@@ -36,13 +36,23 @@ static NSString *cls(id o) { return o ? NSStringFromClass([o class]) : @"(nil)";
 static BOOL hitRate(NSString *s) { return s && [[s lowercaseString] containsString:@"cellularrate"]; }
 static BOOL hitData(NSString *s)  { return s && [[s lowercaseString] containsString:@"switchdata"]; }
 
+// Data 类判定按类名缓存：纯布尔结果缓存，不读实例变量，避免菜单重建高频重复父类链匹配
+static NSMutableDictionary *sDataClassCache = nil;
+
 static BOOL cc_isDataInstance(id self) {
     @try {
         Class c = [self class];
+        NSString *cn = NSStringFromClass(c);
+        if (!sDataClassCache) sDataClassCache = [[NSMutableDictionary alloc] init];
+        NSNumber *cached = sDataClassCache[cn];
+        if (cached) return cached.boolValue;
+        BOOL ok = NO;
         while (c) {
-            if (hitData(NSStringFromClass(c))) return YES;
+            if (hitData(NSStringFromClass(c))) { ok = YES; break; }
             c = class_getSuperclass(c);
         }
+        sDataClassCache[cn] = @(ok);
+        return ok;
     } @catch (__unused NSException *e) {}
     return NO;
 }
@@ -311,12 +321,21 @@ static void cc_installCtlHooks(void) {
 // 口径：只读返回层剔除 Rate 标识/行 + 显示层隐藏 cell、行高归零；
 // 不写 self 的 NSMutableArray/NSMutableDictionary，不碰 repopulate/viewWillAppear。
 
-// 从 PSSpecifier 的 _properties 字典读模块标识
+// 从 PSSpecifier 的 _properties 字典读模块标识（键数组静态化，避免逐条临时分配）
+static const NSArray *cc_specIdentKeys(void) {
+    static NSArray *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @[@"EvoCenterModuleIdentifier", @"identifier", @"moduleIdentifier"];
+    });
+    return keys;
+}
+
 static NSString *cc_specModuleIdent(id sp) {
     @try {
         id props = ivarObj(sp, "_properties");
         if ([props isKindOfClass:[NSDictionary class]]) {
-            for (NSString *k in @[@"EvoCenterModuleIdentifier", @"identifier", @"moduleIdentifier"]) {
+            for (NSString *k in cc_specIdentKeys()) {
                 id v = [(NSDictionary *)props objectForKey:k];
                 if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
             }
