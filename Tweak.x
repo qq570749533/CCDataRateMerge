@@ -28,6 +28,7 @@ static void cc_installSBHooks(void);
 
 static id ivarObj(id obj, const char *name) {
     @try {
+        if (!obj) return nil;
         Ivar iv = class_getInstanceVariable([obj class], name);
         if (!iv) return nil;
         const char *type = ivar_getTypeEncoding(iv);
