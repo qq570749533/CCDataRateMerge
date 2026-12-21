@@ -19,6 +19,10 @@ static IMP origSetMenuItems = NULL;
 static BOOL gHooked = NO, gCtlHooked = NO;
 
 static void cc_appendRateItems(id self);
+static void cc_tryHook(void);
+static void cc_installCtlHooks(void);
+static void cc_installSettingsHooks(void);
+static void cc_installSBHooks(void);
 
 #pragma mark - 工具
 
@@ -142,6 +146,22 @@ static void cc_scan(void) {
         cc_ensureRateInstance();
         cc_hideRate();
     } @catch (__unused NSException *e) {}
+}
+
+// 事件回调（layoutSubviews）可能高频，0.5s 内只真正全扫一次；挂载解析本身幂等。
+static NSTimeInterval gLastScan = 0;
+static void cc_scanThrottled(void) {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (gLastScan != 0 && now - gLastScan < 0.5) return;
+    gLastScan = now;
+    cc_scan();
+}
+
+static void cc_installAll(void) {
+    cc_tryHook();
+    cc_installCtlHooks();
+    cc_installSettingsHooks();
+    cc_installSBHooks();
 }
 
 #pragma mark - Rate 原生菜单项
@@ -285,6 +305,7 @@ static void cc_fixHeaderView(id view) {
 static void cc_itemLayout_hook(id self, SEL _cmd) {
     if (origItemLayout) origItemLayout(self, _cmd);
     cc_fixHeaderView(self);
+    cc_scanThrottled();
 }
 
 #pragma mark - 安装 Hook（仅一次）
@@ -517,17 +538,12 @@ static void cc_installSBHooks(void) {
 
 __attribute__((constructor)) static void cc_merge_init(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        cc_tryHook();
-        cc_installCtlHooks();
-        cc_installSettingsHooks();
-        cc_installSBHooks();
+        cc_installAll();
         cc_scan();
-        [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(__unused NSTimer *t) {
-            cc_tryHook();
-            cc_installCtlHooks();
-            cc_installSettingsHooks();
-            cc_installSBHooks();
-            cc_scan();
-        }];
+        // 有限次兜底：覆盖模块/控制器晚加载；不再常驻轮询，后续由 layoutSubviews 事件补扫。
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ cc_installAll(); cc_scan(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ cc_installAll(); cc_scan(); });
     });
 }
