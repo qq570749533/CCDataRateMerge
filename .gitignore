@@ -1,0 +1,6 @@
+.theos/
+packages/
+*.deb
+*.zip
+*.dSYM/
+.DS_Store
