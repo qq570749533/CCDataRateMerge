@@ -121,7 +121,7 @@ static void cc_ensureRateInstance(void) {
         if (!inst) {
             if ([gManager respondsToSelector:@selector(loadModuleWithBundleIdentifier:)])
                 [gManager performSelector:@selector(loadModuleWithBundleIdentifier:) withObject:kRateModuleIdent];
-            return; // 异步加载，下一轮轮询再取 instance
+            return; // 异步加载，后续事件触发时再取 instance
         }
         gRateModule = ivarObj(inst, "_module");
         if ([gRateModule respondsToSelector:@selector(contentViewController)])

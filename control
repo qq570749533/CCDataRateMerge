@@ -3,7 +3,7 @@ Name: 数据切换补丁
 Version: 1.0
 Section: Tweaks
 Maintainer: 一个人的冬季
-Depends: firmware (>= 15.0), mobilesubstrate, com.opa334.ccsupport
+Depends: firmware (>= 15.0), mobilesubstrate
 Pre-Depends: rootless-compat(>= 0.9)
 Architecture: iphoneos-arm64e
 Description: 数据切换补丁
