@@ -339,152 +339,123 @@ static void cc_installCtlHooks(void) {
     } @catch (__unused NSException *e) {}
 }
 
-#pragma mark - 设置页（Preferences 进程）隐藏 Rate 行
-// 口径：只读返回层剔除 Rate 标识/行 + 显示层隐藏 cell、行高归零；
-// 不写 self 的 NSMutableArray/NSMutableDictionary，不碰 repopulate/viewWillAppear。
+#pragma mark - 设置页（Preferences 进程）隐藏 Rate 模块
+// 真实模块加减列表控制器为 CCUISettingsModulesController（持有 enabled/disabled 标识数组与
+// identifiersToDescriptions 字典）；旧 CCUISettingsListController 仅实现 specifiers。
+// 数据源层在 _identifiersInSection: 剔除 Rate 标识，cellForRow 按标识/标题兜底隐藏；
+// 只读返回层剔除，不写控制器内部集合，不碰 repopulate/viewWillAppear。
 
-// 从 PSSpecifier 的 _properties 字典读模块标识（键数组静态化，避免逐条临时分配）
-static const NSArray *cc_specIdentKeys(void) {
-    static NSArray *keys;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        keys = @[@"EvoCenterModuleIdentifier", @"identifier", @"moduleIdentifier"];
-    });
-    return keys;
-}
-
-static NSString *cc_specModuleIdent(id sp) {
+static BOOL cc_rateIdentifierHit(id ident) {
     @try {
-        id props = ivarObj(sp, "_properties");
-        if ([props isKindOfClass:[NSDictionary class]]) {
-            for (NSString *k in cc_specIdentKeys()) {
-                id v = [(NSDictionary *)props objectForKey:k];
-                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
-            }
-        }
+        if (![ident isKindOfClass:[NSString class]] || ![(NSString *)ident length]) return NO;
+        if ([(NSString *)ident isEqualToString:kRateModuleIdent]) return YES;
+        return [[(NSString *)ident lowercaseString] containsString:@"cellularrate"];
     } @catch (__unused NSException *e) {}
-    return nil;
+    return NO;
 }
 
-static NSArray *cc_filterIdents(NSArray *src) {
+static BOOL cc_rateDescriptionHit(id desc) {
+    @try {
+        if (!desc) return NO;
+        NSString *name = ivarObj(desc, "_displayName");
+        if (![name isKindOfClass:[NSString class]] && [desc respondsToSelector:@selector(displayName)])
+            name = [desc performSelector:@selector(displayName)];
+        if (![name isKindOfClass:[NSString class]]) return NO;
+        NSString *low = [[name stringByReplacingOccurrencesOfString:@" " withString:@""] lowercaseString];
+        return [low containsString:@"4g/5g"] || [low containsString:@"5g/4g"] || [low containsString:@"切换4g"];
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+
+static NSArray *cc_filterIdentArray(NSArray *src) {
     @try {
         if (![src isKindOfClass:[NSArray class]]) return src;
         NSMutableArray *out = [NSMutableArray array];
-        for (id x in src) { if (![x isEqualToString:kRateModuleIdent]) [out addObject:x]; }
+        for (id x in src) { if (!cc_rateIdentifierHit(x)) [out addObject:x]; }
         return out;
     } @catch (__unused NSException *e) { return src; }
 }
 
-static NSArray *cc_filterSpecifiers(NSArray *src) {
-    @try {
-        if (![src isKindOfClass:[NSArray class]]) return src;
-        NSMutableArray *out = [NSMutableArray array];
-        for (id sp in src) { if (![cc_specModuleIdent(sp) isEqualToString:kRateModuleIdent]) [out addObject:sp]; }
-        return out;
-    } @catch (__unused NSException *e) { return src; }
-}
-
-static IMP origIdentsInSection = NULL;
-static IMP origSpecifiersForIdents = NULL;
-static IMP origSpecifiers = NULL;
-static IMP origSpecifierAtIndex = NULL;
-static IMP origIdentAtIndex = NULL;
-static IMP origCellForRow = NULL;
-static IMP origHeightForRow = NULL;
+static IMP origModIdentsInSection = NULL;
+static IMP origModCellForRow = NULL;
+static IMP origModIdentAtIndex = NULL;
 static BOOL gSettingsHooked = NO;
 
-static NSArray *hk_identsInSection(id self, SEL _cmd, NSInteger section) {
-    NSArray *orig = origIdentsInSection ? ((NSArray *(*)(id, SEL, NSInteger))origIdentsInSection)(self, _cmd, section) : nil;
-    return cc_filterIdents(orig);
+static NSArray *hk_modIdentsInSection(id self, SEL _cmd, NSUInteger section) {
+    NSArray *orig = origModIdentsInSection ? ((NSArray *(*)(id, SEL, NSUInteger))origModIdentsInSection)(self, _cmd, section) : nil;
+    return cc_filterIdentArray(orig);
 }
 
-static NSArray *hk_specifiersForIdents(id self, SEL _cmd, NSArray *idents) {
-    NSArray *orig = origSpecifiersForIdents ? ((NSArray *(*)(id, SEL, id))origSpecifiersForIdents)(self, _cmd, idents) : nil;
-    return cc_filterSpecifiers(orig);
-}
-
-static NSArray *hk_specifiers(id self, SEL _cmd) {
-    NSArray *orig = origSpecifiers ? ((NSArray *(*)(id, SEL))origSpecifiers)(self, _cmd) : nil;
-    return cc_filterSpecifiers(orig);
-}
-
-// 主动调框架内部方法取该行模块标识（只读，不改任何集合）
-static NSString *cc_rowIdent(id self, NSIndexPath *ip) {
+static NSString *cc_modRowIdent(id self, NSIndexPath *ip) {
     @try {
-        if (origIdentAtIndex) {
-            id ident = ((id (*)(id, SEL, id))origIdentAtIndex)(self, NSSelectorFromString(@"_identifierAtIndexPath:"), ip);
+        if (origModIdentAtIndex) {
+            id ident = ((id (*)(id, SEL, id))origModIdentAtIndex)(self, NSSelectorFromString(@"_identifierAtIndexPath:"), ip);
             if ([ident isKindOfClass:[NSString class]] && [(NSString *)ident length]) return ident;
-        }
-        if (origSpecifierAtIndex) {
-            id sp = ((id (*)(id, SEL, id))origSpecifierAtIndex)(self, NSSelectorFromString(@"specifierAtIndexPath:"), ip);
-            NSString *mi = cc_specModuleIdent(sp);
-            if (mi.length) return mi;
         }
     } @catch (__unused NSException *e) {}
     return nil;
 }
 
-static UITableViewCell *hk_cellForRow(id self, SEL _cmd, __unused id tv, NSIndexPath *ip) {
-    UITableViewCell *cell = origCellForRow ? ((UITableViewCell *(*)(id, SEL, id, id))origCellForRow)(self, _cmd, tv, ip) : nil;
-    NSString *ident = cc_rowIdent(self, ip);
-    @try { cell.hidden = [ident isEqualToString:kRateModuleIdent]; } @catch (__unused NSException *e) {}
+static UITableViewCell *hk_modCellForRow(id self, SEL _cmd, __unused id tv, NSIndexPath *ip) {
+    UITableViewCell *cell = origModCellForRow ? ((UITableViewCell *(*)(id, SEL, id, id))origModCellForRow)(self, _cmd, tv, ip) : nil;
+    @try {
+        NSString *ident = cc_modRowIdent(self, ip);
+        BOOL hit = cc_rateIdentifierHit(ident);
+        if (!hit) {
+            id desc = nil;
+            if ([self respondsToSelector:@selector(_descriptionForIdentifier:)])
+                desc = [self performSelector:@selector(_descriptionForIdentifier:) withObject:ident];
+            hit = cc_rateDescriptionHit(desc);
+        }
+        if (cell) cell.hidden = hit;
+    } @catch (__unused NSException *e) {}
     return cell;
 }
 
-static CGFloat hk_heightForRow(id self, SEL _cmd, __unused id tv, NSIndexPath *ip) {
-    @try {
-        NSString *ident = cc_rowIdent(self, ip);
-        if ([ident isEqualToString:kRateModuleIdent]) return 0;
-    } @catch (__unused NSException *e) {}
-    return origHeightForRow ? ((CGFloat (*)(id, SEL, id, id))origHeightForRow)(self, _cmd, tv, ip) : 44.0;
+static void cc_installOnSettingsClass(Class c) {
+    if (!c) return;
+
+    SEL s1 = NSSelectorFromString(@"_identifiersInSection:");
+    Method m1 = class_getInstanceMethod(c, s1);
+    if (m1 && !origModIdentsInSection) {
+        origModIdentsInSection = method_getImplementation(m1);
+        class_replaceMethod(c, s1, (IMP)hk_modIdentsInSection, method_getTypeEncoding(m1));
+    }
+
+    SEL sIdent = NSSelectorFromString(@"_identifierAtIndexPath:");
+    Method mIdent = class_getInstanceMethod(c, sIdent);
+    if (mIdent) origModIdentAtIndex = method_getImplementation(mIdent);
+
+    Method mCell = class_getInstanceMethod(c, @selector(tableView:cellForRowAtIndexPath:));
+    if (mCell && !origModCellForRow) {
+        origModCellForRow = method_getImplementation(mCell);
+        class_replaceMethod(c, @selector(tableView:cellForRowAtIndexPath:), (IMP)hk_modCellForRow, method_getTypeEncoding(mCell));
+    }
 }
 
 static void cc_installSettingsHooks(void) {
     @try {
         if (gSettingsHooked) return;
-        Class c = objc_getClass("CCUISettingsListController");
-        if (!c) return;
-
-        SEL s1 = NSSelectorFromString(@"_identifiersInSection:");
-        Method m1 = class_getInstanceMethod(c, s1);
-        if (m1) {
-            origIdentsInSection = method_getImplementation(m1);
-            class_replaceMethod(c, s1, (IMP)hk_identsInSection, method_getTypeEncoding(m1));
+        // 固定类名（11.3.1 / 14.0 实证：模块列表为 ModulesController）
+        const char *names[] = {"CCUISettingsModulesController", "CCUISettingsListController"};
+        for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+            Class c = objc_getClass(names[i]);
+            if (c) cc_installOnSettingsClass(c);
         }
-        SEL s2 = NSSelectorFromString(@"_specifiersForIdentifiers:");
-        Method m2 = class_getInstanceMethod(c, s2);
-        if (m2) {
-            origSpecifiersForIdents = method_getImplementation(m2);
-            class_replaceMethod(c, s2, (IMP)hk_specifiersForIdents, method_getTypeEncoding(m2));
+        // 运行时兜底：实现了 _identifiersInSection: 且类名含 Settings 的控制器，兼容改名/重构
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        if (classes) {
+            for (unsigned int i = 0; i < count; i++) {
+                Class c = classes[i];
+                NSString *cn = NSStringFromClass(c);
+                if (cn && [[cn lowercaseString] containsString:@"settings"]) {
+                    if (class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:")))
+                        cc_installOnSettingsClass(c);
+                }
+            }
+            free(classes);
         }
-        Method m3 = class_getInstanceMethod(c, @selector(specifiers));
-        if (m3) {
-            origSpecifiers = method_getImplementation(m3);
-            class_replaceMethod(c, @selector(specifiers), (IMP)hk_specifiers, method_getTypeEncoding(m3));
-        }
-
-        SEL s5 = NSSelectorFromString(@"specifierAtIndexPath:");
-        Method m5 = class_getInstanceMethod(c, s5);
-        if (m5) origSpecifierAtIndex = method_getImplementation(m5);
-
-        SEL s6 = NSSelectorFromString(@"_identifierAtIndexPath:");
-        Method m6 = class_getInstanceMethod(c, s6);
-        if (m6) origIdentAtIndex = method_getImplementation(m6);
-
-        SEL s7 = NSSelectorFromString(@"tableView:cellForRowAtIndexPath:");
-        Method m7 = class_getInstanceMethod(c, s7);
-        if (m7) {
-            origCellForRow = method_getImplementation(m7);
-            class_replaceMethod(c, s7, (IMP)hk_cellForRow, method_getTypeEncoding(m7));
-        }
-
-        SEL s8 = NSSelectorFromString(@"tableView:heightForRowAtIndexPath:");
-        Method m8 = class_getInstanceMethod(c, s8);
-        if (m8) {
-            origHeightForRow = method_getImplementation(m8);
-            class_replaceMethod(c, s8, (IMP)hk_heightForRow, method_getTypeEncoding(m8));
-        }
-
         gSettingsHooked = YES;
     } @catch (__unused NSException *e) {}
 }
