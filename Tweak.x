@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag6";
+static NSString *const kDiagVersion = @"diag7";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
