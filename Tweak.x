@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <stdio.h>
 
 // 合并 CCSwitchData（切 SIM）与 CCCellularRate（切 5G/4G）：
 //  - 在 Data 菜单内联复用 Rate 原生 5G/4G 菜单项（原生 handler + 勾选态）；
@@ -607,11 +608,13 @@ static NSString *cc_diagPath(void) { return @"/var/mobile/Library/Preferences/cc
 
 static void cc_diagAppend(NSString *text) {
     @try {
-        NSString *p = cc_diagPath();
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if (![fm fileExistsAtPath:p]) [fm createFileAtPath:p contents:nil attributes:@{NSFilePosixPermissions:@0644}];
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingToFile:p];
-        if (fh) { [fh seekToEndOfFile]; [fh writeData:[text dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+        const char *p = [cc_diagPath() UTF8String];
+        FILE *fp = fopen(p, "a");
+        if (fp) {
+            NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+            fwrite([data bytes], 1, [data length], fp);
+            fclose(fp);
+        }
     } @catch (__unused NSException *e) {}
 }
 
