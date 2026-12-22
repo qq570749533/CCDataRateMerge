@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag4";
+static NSString *const kDiagVersion = @"diag5";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -730,7 +730,9 @@ static void cc_diagDumpClasses(void) {
             [out appendFormat:@"%@{%@}\n", n, m];
             // 候选设置/列表控制器：额外列实例方法名，定位真实落点
             if ([n containsString:@"ListController"] || [n hasSuffix:@"SettingsDetail"] ||
-                [n containsString:@"ModuleSettings"] || [n containsString:@"ModuleManager"]) {
+                [n containsString:@"ModuleSettings"] || [n containsString:@"ModuleManager"] ||
+                [n containsString:@"Detail"] || [n containsString:@"Provider"] ||
+                [n containsString:@"Repository"] || [n containsString:@"Manager"]) {
                 [out appendFormat:@"  methods:%@\n", cc_diagMethodNames(c)];
             }
         }
@@ -768,14 +770,113 @@ static void cc_diagWalkVC(UIViewController *vc, NSMutableSet *seen) {
     } @catch (__unused NSException *e) {}
 }
 
+// 只读：把单个 PSSpecifier 的可读字段写成一行（不 retain、不解构内部）
+static NSString *cc_diagSpecLine(id sp) {
+    @try {
+        if (!sp) return @"(nil)";
+        NSString *ident = nil, *label = nil;
+        if ([sp respondsToSelector:@selector(identifier)])
+            ident = [sp performSelector:@selector(identifier)];
+        if ([sp respondsToSelector:@selector(name)])
+            label = [sp performSelector:@selector(name)];
+        NSMutableString *props = [NSMutableString string];
+        id pv = ivarObj(sp, "_properties");
+        if ([pv isKindOfClass:[NSDictionary class]]) {
+            NSArray *keys = [(NSDictionary *)pv allKeys];
+            for (id k in keys) {
+                id v = [(NSDictionary *)pv objectForKey:k];
+                if ([v isKindOfClass:[NSString class]])
+                    [props appendFormat:@" %@=\"%@\"", k, v];
+                else
+                    [props appendFormat:@" %@=<%@>", k, cls(v)];
+            }
+        }
+        return [NSString stringWithFormat:@"ident=%@ label=%@%@", cc_diagDesc(ident), cc_diagDesc(label), props];
+    } @catch (__unused NSException *e) { return @"(err)"; }
+}
+
+// 定位设置→控制中心详情控制器，dump 其 specifier 标识/label/properties（只读）
+static void cc_diagDumpDetailSpecifiers(void) {
+    @try {
+        NSMutableSet *seen = [NSMutableSet set];
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (!w.rootViewController) continue;
+            NSMutableArray *details = [NSMutableArray array];
+            void (^walk)(UIViewController *) = ^(UIViewController *vc) {
+                @try {
+                    if (!vc || [seen containsObject:vc]) return;
+                    [seen addObject:vc];
+                    NSString *cn = NSStringFromClass([vc class]);
+                    if ([cn containsString:@"ControlCenterSettingsDetail"] || [cn containsString:@"MCCSettingsDetail"])
+                        [details addObject:vc];
+                    for (UIViewController *ch in vc.childViewControllers) walk(ch);
+                    if (vc.presentedViewController) walk(vc.presentedViewController);
+                } @catch (__unused NSException *e) {}
+            };
+            walk(w.rootViewController);
+            for (UIViewController *d in details) {
+                NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> specifiers:\n", NSStringFromClass([d class])];
+                if ([d respondsToSelector:@selector(specifiers)]) {
+                    NSArray *sps = [d performSelector:@selector(specifiers)];
+                    if ([sps isKindOfClass:[NSArray class]]) {
+                        for (id sp in sps) [out appendFormat:@"  - %@\n", cc_diagSpecLine(sp)];
+                    } else {
+                        [out appendFormat:@"  (specifiers=%@)\n", cc_diagDesc(sps)];
+                    }
+                } else {
+                    [out appendFormat:@"  (no specifiers)\n"];
+                }
+                cc_diagWrite(out);
+            }
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+// 只读：dump 底层 provider/manager 的有序模块标识数组（设置页模块列表数据源）
+static void cc_diagDumpProviderIdents(void) {
+    @try {
+        const char *names[] = {"CCSModuleSettingsProvider", "CCUIModuleSettingsManager", "CCSModuleRepository"};
+        const char *selNames[] = {
+            "orderedUserEnabledModuleIdentifiers", "userDisabledModuleIdentifiers",
+            "orderedFixedModuleIdentifiers", "orderedEnabledModuleIdentifiers",
+            "loadableModuleIdentifiers", "_allProvidedModuleIdentifiers" };
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            Class c = objc_getClass(names[i]);
+            if (!c) continue;
+            NSMutableString *out = [NSMutableString stringWithFormat:@"\n%s:\n", names[i]];
+            BOOL any = NO;
+            for (size_t k = 0; k < sizeof(selNames) / sizeof(selNames[0]); k++) {
+                SEL s = NSSelectorFromString([NSString stringWithUTF8String:selNames[k]]);
+                Method m = class_getInstanceMethod(c, s);
+                if (!m) continue;
+                any = YES;
+                id inst = nil;
+                if ([c respondsToSelector:@selector(sharedInstance)])
+                    inst = [c performSelector:@selector(sharedInstance)];
+                if (!inst) inst = [c new];
+                id arr = inst ? [inst performSelector:s] : nil;
+                if ([arr isKindOfClass:[NSArray class]]) {
+                    [out appendFormat:@"  %s = [%lu] %@\n", selNames[k], (unsigned long)[arr count], arr];
+                } else {
+                    [out appendFormat:@"  %s = %@\n", selNames[k], cc_diagDesc(arr)];
+                }
+            }
+            if (any) cc_diagWrite(out);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 static void cc_diagCollect(void) {
     @try {
         BOOL sb = cc_isSpringBoard();
         cc_diagWrite([NSString stringWithFormat:@"\n===== %@ pid=%d bundle=%@ exec=%@ sb=%@ =====\n",
                       kDiagVersion, getpid(), [[NSBundle mainBundle] bundleIdentifier],
                       cc_diagExecPath(), sb ? @"Y" : @"N"]);
-        // 类名枚举只读运行时、不碰实例，两进程都安全；实例遍历只在 Preferences 进行。
+        // 类名枚举只读运行时、不碰实例，两进程都安全
         cc_diagDumpClasses();
+        // 设置页详情控制器与底层 provider 标识数组（设置页在 SB 进程内渲染，两进程都采）
+        cc_diagDumpDetailSpecifiers();
+        cc_diagDumpProviderIdents();
         if (sb) return;
         NSMutableSet *seen = [NSMutableSet set];
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
