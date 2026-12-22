@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag7";
+static NSString *const kDiagVersion = @"diag8";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -29,6 +29,7 @@ static void cc_installCtlHooks(void);
 static void cc_installSettingsHooks(void);
 static void cc_installSBHooks(void);
 static void cc_diagCollect(void);
+static void cc_diagWrite(NSString *line);
 
 #pragma mark - 工具
 
@@ -558,6 +559,9 @@ static BOOL cc_installOnSettingsClass(Class c) {
             installed = YES;
         }
     }
+    if (installed) {
+        cc_diagWrite([NSString stringWithFormat:@"\n[hook] installed on %@\n", cn]);
+    }
     return installed;
 }
 
@@ -567,7 +571,10 @@ static void cc_installSettingsHooks(void) {
     @try {
         if (gSettingsHooked) return;
         BOOL any = NO;
-        const char *names[] = {"CCUISettingsListController", "CCUISettingsModulesController"};
+        const char *names[] = {
+            "CCUISettingsListController", "CCUISettingsModulesController",
+            "CCSProvidedListController", "PSControlCenterSettingsDetail", "PSMCCSettingsDetail"
+        };
         for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
             Class c = objc_getClass(names[i]);
             if (c && cc_installOnSettingsClass(c)) any = YES;
@@ -579,7 +586,10 @@ static void cc_installSettingsHooks(void) {
             for (unsigned int i = 0; i < count; i++) {
                 Class c = classes[i];
                 NSString *cname = NSStringFromClass(c);
-                if (!([cname containsString:@"Settings"] || [cname containsString:@"ControlCenter"])) continue;
+                BOOL hitName = [cname containsString:@"Settings"] || [cname containsString:@"ControlCenter"] ||
+                    [cname containsString:@"Provided"] || [cname hasSuffix:@"Detail"] ||
+                    [cname containsString:@"ModulesController"] || [cname containsString:@"ModuleDescription"];
+                if (!hitName) continue;
                 BOOL has = class_getInstanceMethod(c, @selector(_repopulateModuleData)) ||
                            class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:")) ||
                            class_getInstanceMethod(c, @selector(specifiers));
@@ -668,12 +678,14 @@ static NSString *cc_diagExecPath(void) {
 
 static void cc_diagWrite(NSString *line) {
     @try {
-        const char *p = [cc_diagPath() UTF8String];
-        FILE *fp = fopen(p, "a");
-        if (fp) {
-            NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
-            fwrite([d bytes], 1, [d length], fp);
-            fclose(fp);
+        NSArray *paths = @[cc_diagPath(), @"/var/tmp/ccdiag.log"];
+        NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+        for (NSString *p in paths) {
+            FILE *fp = fopen([p UTF8String], "a");
+            if (fp) {
+                fwrite([d bytes], 1, [d length], fp);
+                fclose(fp);
+            }
         }
     } @catch (__unused NSException *e) {}
 }
@@ -706,6 +718,24 @@ static NSString *cc_diagMethodNames(Class c) {
         if (ms) free(ms);
         return s;
     } @catch (__unused NSException *e) { return @""; }
+}
+
+static NSString *cc_diagSuperChain(id o) {
+    @try {
+        NSMutableString *s = [NSMutableString string];
+        Class c = [o class];
+        while (c) { [s appendFormat:@"%@ -> ", NSStringFromClass(c)]; c = class_getSuperclass(c); }
+        return s;
+    } @catch (__unused NSException *e) { return @""; }
+}
+
+static BOOL cc_diagIsSettingsVC(NSString *n) {
+    return [n containsString:@"ControlCenterSettingsDetail"] ||
+           [n containsString:@"MCCSettingsDetail"] ||
+           [n containsString:@"ProvidedListController"] ||
+           [n containsString:@"SettingsListController"] ||
+           [n containsString:@"SettingsModulesController"] ||
+           [n containsString:@"ModuleDescription"];
 }
 
 static void cc_diagDumpClasses(void) {
@@ -795,14 +825,13 @@ static NSString *cc_diagSpecLine(id sp) {
     } @catch (__unused NSException *e) { return @"(err)"; }
 }
 
-// 定位设置→控制中心详情控制器，收集其控制器（只读）
+// 遍历 VC 树，收集控制中心设置列表候选控制器（只读）
 static void cc_diagWalkDetail(UIViewController *vc, NSMutableSet *seen, NSMutableArray *details) {
     @try {
         if (!vc || [seen containsObject:vc]) return;
         [seen addObject:vc];
         NSString *cn = NSStringFromClass([vc class]);
-        if ([cn containsString:@"ControlCenterSettingsDetail"] || [cn containsString:@"MCCSettingsDetail"])
-            [details addObject:vc];
+        if (cc_diagIsSettingsVC(cn)) [details addObject:vc];
         for (UIViewController *ch in vc.childViewControllers) cc_diagWalkDetail(ch, seen, details);
         if (vc.presentedViewController) cc_diagWalkDetail(vc.presentedViewController, seen, details);
     } @catch (__unused NSException *e) {}
@@ -816,7 +845,8 @@ static void cc_diagDumpDetailSpecifiers(void) {
             NSMutableArray *details = [NSMutableArray array];
             cc_diagWalkDetail(w.rootViewController, seen, details);
             for (UIViewController *d in details) {
-                NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> specifiers:\n", NSStringFromClass([d class])];
+                NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> chain: %@\n",
+                    NSStringFromClass([d class]), cc_diagSuperChain(d)];
                 if ([d respondsToSelector:@selector(specifiers)]) {
                     NSArray *sps = [d performSelector:@selector(specifiers)];
                     if ([sps isKindOfClass:[NSArray class]]) {
@@ -859,13 +889,14 @@ static void cc_diagCollect(void) {
                       cc_diagExecPath(), sb ? @"Y" : @"N"]);
         // 类名枚举只读运行时、不碰实例，两进程都安全
         cc_diagDumpClasses();
-        // 设置页详情控制器与底层 provider 标识数组（设置页在 SB 进程内渲染，两进程都采）
+        // 设置页详情控制器与底层 provider 标识数组（两进程都遍历 windows 定位候选 VC）
         cc_diagDumpDetailSpecifiers();
         cc_diagDumpProviderIdents();
-        if (sb) return;
-        NSMutableSet *seen = [NSMutableSet set];
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            if (w.rootViewController) cc_diagWalkVC(w.rootViewController, seen);
+        if (!sb) {
+            NSMutableSet *seen = [NSMutableSet set];
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                if (w.rootViewController) cc_diagWalkVC(w.rootViewController, seen);
+            }
         }
     } @catch (__unused NSException *e) {}
 }
