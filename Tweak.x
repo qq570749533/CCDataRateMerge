@@ -795,25 +795,26 @@ static NSString *cc_diagSpecLine(id sp) {
     } @catch (__unused NSException *e) { return @"(err)"; }
 }
 
-// 定位设置→控制中心详情控制器，dump 其 specifier 标识/label/properties（只读）
+// 定位设置→控制中心详情控制器，收集其控制器（只读）
+static void cc_diagWalkDetail(UIViewController *vc, NSMutableSet *seen, NSMutableArray *details) {
+    @try {
+        if (!vc || [seen containsObject:vc]) return;
+        [seen addObject:vc];
+        NSString *cn = NSStringFromClass([vc class]);
+        if ([cn containsString:@"ControlCenterSettingsDetail"] || [cn containsString:@"MCCSettingsDetail"])
+            [details addObject:vc];
+        for (UIViewController *ch in vc.childViewControllers) cc_diagWalkDetail(ch, seen, details);
+        if (vc.presentedViewController) cc_diagWalkDetail(vc.presentedViewController, seen, details);
+    } @catch (__unused NSException *e) {}
+}
+
 static void cc_diagDumpDetailSpecifiers(void) {
     @try {
         NSMutableSet *seen = [NSMutableSet set];
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
             if (!w.rootViewController) continue;
             NSMutableArray *details = [NSMutableArray array];
-            void (^walk)(UIViewController *) = ^(UIViewController *vc) {
-                @try {
-                    if (!vc || [seen containsObject:vc]) return;
-                    [seen addObject:vc];
-                    NSString *cn = NSStringFromClass([vc class]);
-                    if ([cn containsString:@"ControlCenterSettingsDetail"] || [cn containsString:@"MCCSettingsDetail"])
-                        [details addObject:vc];
-                    for (UIViewController *ch in vc.childViewControllers) walk(ch);
-                    if (vc.presentedViewController) walk(vc.presentedViewController);
-                } @catch (__unused NSException *e) {}
-            };
-            walk(w.rootViewController);
+            cc_diagWalkDetail(w.rootViewController, seen, details);
             for (UIViewController *d in details) {
                 NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> specifiers:\n", NSStringFromClass([d class])];
                 if ([d respondsToSelector:@selector(specifiers)]) {
@@ -852,9 +853,9 @@ static void cc_diagDumpProviderIdents(void) {
                 any = YES;
                 id inst = nil;
                 if ([c respondsToSelector:@selector(sharedInstance)])
-                    inst = [c performSelector:@selector(sharedInstance)];
+                    inst = ((id(*)(id, SEL))objc_msgSend)(c, @selector(sharedInstance));
                 if (!inst) inst = [c new];
-                id arr = inst ? [inst performSelector:s] : nil;
+                id arr = inst ? ((id(*)(id, SEL))objc_msgSend)(inst, s) : nil;
                 if ([arr isKindOfClass:[NSArray class]]) {
                     [out appendFormat:@"  %s = [%lu] %@\n", selNames[k], (unsigned long)[arr count], arr];
                 } else {
