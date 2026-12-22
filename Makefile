@@ -8,6 +8,7 @@ TWEAK_NAME = CCDataRateMerge
 CCDataRateMerge_FILES = Tweak.x
 CCDataRateMerge_FRAMEWORKS = UIKit Foundation
 CCDataRateMerge_CFLAGS = -fobjc-arc -Wno-unused-variable -Wno-unused-value -Wno-deprecated-declarations -Wno-nullability-completeness -Wno-unused-function -Wno-incompatible-pointer-types
+CCDataRateMerge_LDFLAGS = -install_name @loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/CCDataRateMerge.dylib -dead_strip
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 

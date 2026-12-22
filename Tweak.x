@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag10";
+static NSString *const kDiagVersion = @"diag11";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -322,12 +322,19 @@ static void cc_tryHook(void) {
     @try {
         if (gHooked) return;
         Class c = objc_getClass("CCSwitchDataModuleViewController");
-        if (!c) return;
+        if (!c) {
+            cc_diagWrite(@"\n[tryHook] CCSwitchDataModuleViewController absent\n");
+            return;
+        }
         Method m = class_getInstanceMethod(c, @selector(setMenuItems:));
-        if (!m) return;
+        if (!m) {
+            cc_diagWrite(@"\n[tryHook] setMenuItems: method missing on CCSwitchDataModuleViewController\n");
+            return;
+        }
         origSetMenuItems = method_getImplementation(m);
         class_replaceMethod(c, @selector(setMenuItems:), (IMP)cc_setMenuItems_hook, method_getTypeEncoding(m));
         gHooked = YES;
+        cc_diagWrite(@"\n[tryHook] setMenuItems: hooked on CCSwitchDataModuleViewController\n");
     } @catch (__unused NSException *e) {}
 }
 
@@ -610,11 +617,19 @@ static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__
         NSBundle *bundle = (__bridge NSBundle *)object;
         if (![bundle isKindOfClass:[NSBundle class]]) return;
         NSString *ident = [bundle bundleIdentifier];
-        if ([ident isKindOfClass:[NSString class]] &&
-            [ident isEqualToString:@"com.apple.ControlCenterSettings"]) {
-            cc_installSettingsHooks();
-            cc_diagCollect();
-        }
+        if (![ident isKindOfClass:[NSString class]]) return;
+        // 控制中心相关 bundle（设置面板 / 切SIM / 切速率）可能晚于 constructor 加载，
+        // 收到加载通知后补挂 Data 菜单 hook、菜单视图 hook 与设置钩子，覆盖晚加载时序。
+        BOOL ccBundle = [ident isEqualToString:@"com.apple.ControlCenterSettings"] ||
+                        [ident isEqualToString:@"netskao.ccswitchdatamodule"] ||
+                        [ident isEqualToString:@"netskao.cccellularratemodule"];
+        if (!ccBundle) return;
+        cc_diagWrite([NSString stringWithFormat:@"\n[onBundleDidLoad] %@\n", ident]);
+        cc_tryHook();
+        cc_installCtlHooks();
+        cc_installSettingsHooks();
+        cc_diagCollect();
+        cc_scan();
     } @catch (__unused NSException *e) {}
 }
 
