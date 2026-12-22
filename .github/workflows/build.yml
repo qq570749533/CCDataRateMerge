@@ -3,6 +3,7 @@ name: Build CCDataRateMerge
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
   HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  THEOS: ${{ github.workspace }}/theos
 
 on:
   push:
@@ -11,43 +12,52 @@ on:
 
 jobs:
   build:
+    name: Build (intel, 免 brew)
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: 安装工具链
+      - name: Setup Environment
         run: |
-          brew install ldid dpkg xz
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-          echo "$HOME/theos/bin" >> $GITHUB_PATH
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "THEOS_IGNORE_PARALLEL_BUILDING_NOTICE=yes" >> "$HOME/.theosrc"
 
-      - name: 准备 Theos
-        run: |
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/theos-sdks
-          git -C /tmp/theos-sdks sparse-checkout set iPhoneOS16.5.sdk
-          mkdir -p "$HOME/theos/sdks"
-          cp -R /tmp/theos-sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
-          ls "$HOME/theos/sdks"
+      - name: Checkout Theos
+        uses: actions/checkout@v4
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
 
-      - name: 编译打包
+      - name: Install iOS SDK (iPhoneOS 16.5)
         run: |
-          make clean || true
-          make package FINALPACKAGE=1
+          set -euo pipefail
+          mkdir -p "$THEOS/sdks"
+          if [ -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
+            echo "iPhoneOS16.5.sdk already present"
+            exit 0
+          fi
+          SDK_STAGE="$(mktemp -d)"
+          trap 'rm -rf "$SDK_STAGE"' EXIT
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$SDK_STAGE/sdks"
+          git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
+          ls -1 "$THEOS/sdks"
 
-      - name: 解包 deb 并规范签名（SHA256 ad-hoc）
+      - name: Build Package
         run: |
-          DEB=$(ls packages/*.deb | head -1)
-          rm -rf /tmp/pkg && mkdir /tmp/pkg
-          dpkg-deb -R "$DEB" /tmp/pkg
-          DYLIB=$(find /tmp/pkg -name 'CCDataRateMerge.dylib' | head -1)
+          set -euo pipefail
+          make clean THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make all THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make stage THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          sh scripts/pack-deb.sh
+
+      - name: 校验架构（arm64e）
+        run: |
+          DYLIB=$(find .theos/_ -name 'CCDataRateMerge.dylib' | head -1)
           echo "dylib: $DYLIB"
-          codesign -f -s - --digest-algorithm sha256 -i CCDataRateMerge.dylib "$DYLIB"
-          codesign -dv --verbose=2 "$DYLIB" 2>&1 | head -12
-
-      - name: 校验架构
-        run: |
-          DYLIB=$(find /tmp/pkg -name 'CCDataRateMerge.dylib' | head -1)
           python3 - "$DYLIB" <<'PY'
           import struct, sys
           d = open(sys.argv[1], 'rb').read()
@@ -66,16 +76,9 @@ jobs:
           print('arm64e OK')
           PY
 
-      - name: 用 xz -9 重新压缩
-        run: |
-          DEB=$(ls packages/*.deb | head -1)
-          dpkg-deb --root-owner-group -Zxz -z9 -b /tmp/pkg "${DEB%.deb}-xz.deb"
-          rm -f "$DEB"
-          dpkg-deb -c "${DEB%.deb}-xz.deb"
-          ls -la packages/
-
-      - name: 取出产物
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: cc-datarate-deb
           path: packages/*.deb
+          if-no-files-found: error
