@@ -2,11 +2,16 @@ name: Build CCDataRateMerge
 
 on:
   push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-latest, macos-14, macos-13 ]
     steps:
       - uses: actions/checkout@v4
 
@@ -72,5 +77,5 @@ jobs:
       - name: 取出产物
         uses: actions/upload-artifact@v4
         with:
-          name: cc-datarate-deb
+          name: cc-datarate-deb-${{ matrix.os }}
           path: packages/*.deb
