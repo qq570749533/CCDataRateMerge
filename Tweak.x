@@ -564,7 +564,6 @@ static BOOL gSettingsHooked = NO;
 static void cc_installSettingsHooks(void) {
     @try {
         if (gSettingsHooked) return;
-        if (cc_isSpringBoard()) return; // 设置页钩子仅装在 Preferences 进程
         BOOL any = NO;
         const char *names[] = {"CCUISettingsListController", "CCUISettingsModulesController"};
         for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
@@ -593,8 +592,8 @@ static void cc_installSettingsHooks(void) {
 // 监听系统 bundle 加载通知，ControlCenterSettings bundle 注册后再补挂设置钩子（对齐 CCSupport）
 static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
                                CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
-    // 仅 Preferences 进程补挂设置钩子与采集；SB 启动期加载大量 bundle，直接短路。
-    if (!object || cc_isSpringBoard()) return;
+    // 双进程都补挂设置钩子与采集（设置页宿主进程待真机确认）。
+    if (!object) return;
     @try {
         NSBundle *bundle = (__bridge NSBundle *)object;
         if (![bundle isKindOfClass:[NSBundle class]]) return;
@@ -761,6 +760,8 @@ static void cc_diagCollect(void) {
 #pragma mark - Entry
 
 __attribute__((constructor)) static void cc_merge_init(void) {
+    // DIAG：进程身份直写，不经 main queue，先确认 dylib 注入到哪些进程。
+    cc_diagCollect();
     CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), NULL,
         cc_onBundleDidLoad, (CFStringRef)NSBundleDidLoadNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
