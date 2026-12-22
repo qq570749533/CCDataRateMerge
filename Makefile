@@ -1,6 +1,6 @@
 TARGET = iphone:clang:16.5:15.0
 ARCHS = arm64e
-INSTALL_TARGET_PROCESSES = SpringBoard
+INSTALL_TARGET_PROCESSES = SpringBoard Preferences
 
 include $(THEOS)/makefiles/common.mk
 
@@ -19,4 +19,4 @@ before-package::
 	fi
 
 after-install::
-	install.exec "killall -9 SpringBoard 2>/dev/null || true"
+	install.exec "killall -9 SpringBoard Preferences 2>/dev/null || true"
