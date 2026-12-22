@@ -593,8 +593,8 @@ static void cc_installSettingsHooks(void) {
 // 监听系统 bundle 加载通知，ControlCenterSettings bundle 注册后再补挂设置钩子（对齐 CCSupport）
 static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
                                CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
-    // DIAG 临时：不按进程短路，两进程都采集；设置钩子内部各自判定。
-    if (!object) return;
+    // 仅 Preferences 进程补挂设置钩子与采集；SB 启动期加载大量 bundle，直接短路。
+    if (!object || cc_isSpringBoard()) return;
     @try {
         NSBundle *bundle = (__bridge NSBundle *)object;
         if (![bundle isKindOfClass:[NSBundle class]]) return;
@@ -670,20 +670,14 @@ static void cc_diagWrite(NSString *line) {
     } @catch (__unused NSException *e) {}
 }
 
+// 极简描述：只判空/类名/count，不遍历元素、不 retain 元素
 static NSString *cc_diagDesc(id v) {
     @try {
         if (!v) return @"(nil)";
         if ([v isKindOfClass:[NSString class]]) return v;
-        if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSSet class]]) {
-            NSMutableString *s = [NSMutableString stringWithFormat:@"[%@](%lu)", NSStringFromClass([v class]), (unsigned long)[v count]];
-            for (id x in v) [s appendFormat:@" %@", cc_diagDesc(x)];
-            return s;
-        }
-        if ([v isKindOfClass:[NSDictionary class]]) {
-            NSMutableString *s = [NSMutableString stringWithFormat:@"{dict %lu}", (unsigned long)[v count]];
-            for (id k in v) [s appendFormat:@" %@=%@", k, cc_diagDesc([v objectForKey:k])];
-            return s;
-        }
+        if ([v isKindOfClass:[NSArray class]]) return [NSString stringWithFormat:@"[array %lu]", (unsigned long)[v count]];
+        if ([v isKindOfClass:[NSSet class]]) return [NSString stringWithFormat:@"[set %lu]", (unsigned long)[v count]];
+        if ([v isKindOfClass:[NSDictionary class]]) return [NSString stringWithFormat:@"{dict %lu}", (unsigned long)[v count]];
         return [NSString stringWithFormat:@"<%@>", NSStringFromClass([v class])];
     } @catch (__unused NSException *e) { return @"(err)"; }
 }
@@ -728,14 +722,10 @@ static void cc_diagDumpIvars(id inst) {
         NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> ivars:\n", NSStringFromClass([inst class])];
         for (unsigned int i = 0; i < ivcnt; i++) {
             const char *nm = ivar_getName(ivs[i]);
-            id v = object_getIvar(inst, ivs[i]);
-            NSString *desc = cc_diagDesc(v);
-            if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSArray class]] ||
-                [v isKindOfClass:[NSSet class]]) {
-                [out appendFormat:@"  %s = %@\n", nm, desc];
-            } else {
-                [out appendFormat:@"  %s = %@\n", nm, desc];
-            }
+            @try {
+                id v = object_getIvar(inst, ivs[i]);
+                [out appendFormat:@"  %s = %@\n", nm, cc_diagDesc(v)];
+            } @catch (__unused NSException *e) {}
         }
         if (ivs) free(ivs);
         cc_diagWrite(out);
@@ -755,9 +745,12 @@ static void cc_diagWalkVC(UIViewController *vc, NSMutableSet *seen) {
 
 static void cc_diagCollect(void) {
     @try {
+        BOOL sb = cc_isSpringBoard();
         cc_diagWrite([NSString stringWithFormat:@"\n===== collect pid=%d bundle=%@ sb=%@ =====\n",
-                      getpid(), [[NSBundle mainBundle] bundleIdentifier], cc_isSpringBoard() ? @"Y" : @"N"]);
+                      getpid(), [[NSBundle mainBundle] bundleIdentifier], sb ? @"Y" : @"N"]);
+        // 类名枚举只读运行时、不碰实例，两进程都安全；实例遍历只在 Preferences 进行。
         cc_diagDumpClasses();
+        if (sb) return;
         NSMutableSet *seen = [NSMutableSet set];
         for (UIWindow *w in [UIApplication sharedApplication].windows) {
             if (w.rootViewController) cc_diagWalkVC(w.rootViewController, seen);
