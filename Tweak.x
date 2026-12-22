@@ -23,6 +23,8 @@ static void cc_tryHook(void);
 static void cc_installCtlHooks(void);
 static void cc_installSettingsHooks(void);
 static void cc_installSBHooks(void);
+static void cc_diagInstall(void);
+static void cc_diagCollect(NSString *stage);
 
 #pragma mark - 工具
 
@@ -594,7 +596,128 @@ static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__
         if ([bundle isKindOfClass:[NSBundle class]] &&
             [[bundle bundleIdentifier] isEqualToString:@"com.apple.ControlCenterSettings"]) {
             cc_installSettingsHooks();
+            cc_diagCollect(@"bundle");
         }
+    } @catch (__unused NSException *e) {}
+}
+
+#pragma mark - === DIAG BEGIN === 只读诊断采集（定位后撤除）
+
+static NSString *cc_diagPath(void) { return @"/var/mobile/Library/Preferences/ccdiag.log"; }
+
+static void cc_diagAppend(NSString *text) {
+    @try {
+        NSString *p = cc_diagPath();
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:p]) [fm createFileAtPath:p contents:nil attributes:@{NSFilePosixPermissions:@0644}];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingToFile:p];
+        if (fh) { [fh seekToEndOfFile]; [fh writeData:[text dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+    } @catch (__unused NSException *e) {}
+}
+
+static void cc_diagDumpClasses(NSMutableString *s) {
+    unsigned int n = 0; Class *cs = objc_copyClassList(&n);
+    if (!cs) return;
+    for (unsigned int i = 0; i < n; i++) {
+        NSString *cn = NSStringFromClass(cs[i]);
+        if (!([cn containsString:@"Settings"] || [cn containsString:@"ControlCenter"] ||
+              [cn containsString:@"CCUI"] || [cn containsString:@"Module"] || [cn containsString:@"Rate"])) continue;
+        [s appendFormat:@"\nCLASS %@\n", cn];
+        unsigned int mn = 0; Method *ms = class_copyMethodList(cs[i], &mn);
+        if (ms) {
+            for (unsigned int j = 0; j < mn; j++) {
+                NSString *ss = [NSString stringWithUTF8String:sel_getName(method_getName(ms[j]))];
+                if ([ss containsString:@"identifier"] || [ss containsString:@"Specifier"] ||
+                    [ss containsString:@"repopulate"] || [ss containsString:@"Metadata"] ||
+                    [ss containsString:@"Section"] || [ss containsString:@"module"] || [ss containsString:@"Item"]) {
+                    [s appendFormat:@"    - %@\n", ss];
+                }
+            }
+            free(ms);
+        }
+    }
+    free(cs);
+}
+
+static void cc_diagDumpVC(UIViewController *vc, int depth, NSMutableString *s) {
+    if (!vc) return;
+    [s appendFormat:@"\n%*sVC %@\n", depth * 2, "", NSStringFromClass([vc class])];
+    unsigned int iv = 0; Ivar *ivs = class_copyIvarList([vc class], &iv);
+    if (ivs) {
+        for (unsigned int k = 0; k < iv; k++) {
+            const char *nm = ivar_getName(ivs[k]); const char *tp = ivar_getTypeEncoding(ivs[k]);
+            [s appendFormat:@"    ivar %s : %s\n", nm, tp];
+            id val = object_getIvar(vc, ivs[k]);
+            if (val) {
+                NSString *desc = nil;
+                if ([val isKindOfClass:[NSArray class]]) desc = [NSString stringWithFormat:@"array(%lu)=%@", (unsigned long)[(NSArray *)val count], val];
+                else if ([val isKindOfClass:[NSDictionary class]]) desc = [NSString stringWithFormat:@"dict=%@", val];
+                else if ([val isKindOfClass:[NSSet class]]) desc = [NSString stringWithFormat:@"set=%@", val];
+                else if ([val isKindOfClass:[NSString class]]) desc = [NSString stringWithFormat:@"str=%@", val];
+                else if ([val isKindOfClass:[UIView class]]) desc = [NSString stringWithFormat:@"view=%@", NSStringFromClass([val class])];
+                if (desc) [s appendFormat:@"        = %@\n", desc];
+            }
+        }
+        free(ivs);
+    }
+    for (UIViewController *ch in vc.childViewControllers) cc_diagDumpVC(ch, depth + 1, s);
+}
+
+static void cc_diagDumpWindows(NSMutableString *s) {
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        [s appendFormat:@"\nWINDOW %@ root=%@\n", NSStringFromClass([w class]), NSStringFromClass(w.rootViewController.class)];
+        cc_diagDumpVC(w.rootViewController, 1, s);
+        UIViewController *top = w.rootViewController;
+        while (top.presentedViewController) top = top.presentedViewController;
+        if (top != w.rootViewController) cc_diagDumpVC(top, 1, s);
+    }
+}
+
+static IMP origRepoMeta = NULL;
+static NSArray *hk_repoMeta(id self, SEL _cmd) {
+    NSArray *orig = origRepoMeta ? ((NSArray *(*)(id, SEL))origRepoMeta)(self, _cmd) : nil;
+    @try {
+        NSMutableString *s = [NSMutableString string];
+        for (id m in orig) {
+            NSString *ident = nil; NSURL *url = nil;
+            if ([m respondsToSelector:@selector(moduleIdentifier)]) ident = [m performSelector:@selector(moduleIdentifier)];
+            if ([m respondsToSelector:@selector(moduleBundleURL)]) url = [m performSelector:@selector(moduleBundleURL)];
+            [s appendFormat:@"META %@ | %@\n", ident, url];
+        }
+        cc_diagAppend(s);
+    } @catch (__unused NSException *e) {}
+    return orig;
+}
+
+static void cc_diagCollect(NSString *stage) {
+    @try {
+        NSMutableString *s = [NSMutableString string];
+        [s appendFormat:@"\n===== DIAG stage=%@ proc=%@ bundle=%@ =====\n", stage,
+         [[NSProcessInfo processInfo] processName], [[NSBundle mainBundle] bundleIdentifier]];
+        cc_diagDumpClasses(s);
+        cc_diagDumpWindows(s);
+        cc_diagAppend(s);
+    } @catch (__unused NSException *e) {}
+}
+
+static BOOL gDiagInstalled = NO;
+static void cc_diagInstall(void) {
+    @try {
+        if (gDiagInstalled) return;
+        if (cc_isSpringBoard()) return; // 仅 Preferences 进程采集
+        Class repo = objc_getClass("CCSModuleRepository");
+        if (repo) {
+            Method m = class_getInstanceMethod(repo, @selector(_queue_loadAllModuleMetadata));
+            if (m) {
+                origRepoMeta = method_getImplementation(m);
+                class_replaceMethod(repo, @selector(_queue_loadAllModuleMetadata), (IMP)hk_repoMeta, method_getTypeEncoding(m));
+            }
+        }
+        gDiagInstalled = YES;
+        cc_diagCollect(@"startup");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ cc_diagCollect(@"t1"); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ cc_diagCollect(@"t2"); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ cc_diagCollect(@"t3"); });
     } @catch (__unused NSException *e) {}
 }
 
@@ -651,6 +774,7 @@ __attribute__((constructor)) static void cc_merge_init(void) {
         cc_onBundleDidLoad, (CFStringRef)NSBundleDidLoadNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
     dispatch_async(dispatch_get_main_queue(), ^{
+        cc_diagInstall();
         cc_installAll();
         cc_scan();
         // 有限次兜底：覆盖模块/控制器晚加载；不再常驻轮询，后续由 layoutSubviews 事件补扫。
