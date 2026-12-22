@@ -7,11 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ macos-latest, macos-14, macos-13 ]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -77,5 +73,5 @@ jobs:
       - name: 取出产物
         uses: actions/upload-artifact@v4
         with:
-          name: cc-datarate-deb-${{ matrix.os }}
+          name: cc-datarate-deb
           path: packages/*.deb
