@@ -340,9 +340,16 @@ static void cc_installCtlHooks(void) {
 }
 
 #pragma mark - 设置页（Preferences 进程）隐藏 Rate 模块
-// 控制器分两版：iOS 14+ 为 CCUISettingsListController（PSSpecifier 体系，hook specifiers /
-// _specifiersForIdentifiers:）；iOS 11-13 为 CCUISettingsModulesController（identifier 数组
-// 体系，hook _identifiersInSection:）。cellForRow 按标识兜底隐藏；只读返回层剔除，不写内部集合。
+// 控制器分两版：iOS14+ CCUISettingsListController（specifiers / _specifiersForIdentifiers: 体系），
+// iOS11-13 CCUISettingsModulesController（identifier 数组体系）。两版共用底层
+// _enabledIdentifiers / _disabledIdentifiers 与 _repopulateModuleData（对齐 CCSupport Shared 组）。
+// 主路径：orig 重建标识集合后从两段数组剔除 Rate；specifier/cell 层仅作兜底隐藏。
+
+static BOOL cc_isSpringBoard(void) {
+    @try { return [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.apple.springboard"]; }
+    @catch (__unused NSException *e) {}
+    return NO;
+}
 
 static BOOL cc_rateIdentifierHit(id ident) {
     @try {
@@ -396,6 +403,25 @@ static NSArray *cc_filterSpecifierArray(NSArray *src) {
     } @catch (__unused NSException *e) { return src; }
 }
 
+// ---- 通用：repopulate 后从底层标识数组剔除 Rate（两版控制器均有此方法）----
+static IMP origRepopulate = NULL;
+
+static void cc_pruneRateFromArray(id arr) {
+    @try {
+        if (!arr || ![arr respondsToSelector:@selector(removeObject:)]) return;
+        NSArray *snap = [arr copy];
+        for (id ident in snap) { if (cc_rateIdentifierHit(ident)) [arr removeObject:ident]; }
+    } @catch (__unused NSException *e) {}
+}
+
+static void hk_repopulate(id self, SEL _cmd) {
+    if (origRepopulate) ((void (*)(id, SEL))origRepopulate)(self, _cmd);
+    @try {
+        cc_pruneRateFromArray(ivarObj(self, "_enabledIdentifiers"));
+        cc_pruneRateFromArray(ivarObj(self, "_disabledIdentifiers"));
+    } @catch (__unused NSException *e) {}
+}
+
 // ---- iOS 14+：CCUISettingsListController（PSSpecifier 体系）----
 static IMP origListSpecifiers = NULL;
 static IMP origListSpecifiersForIdents = NULL;
@@ -406,9 +432,19 @@ static NSArray *hk_listSpecifiers(id self, SEL _cmd) {
     return cc_filterSpecifierArray(orig);
 }
 
+// specifiers 与入参 identifiers 按索引对齐；剔除 Rate 对应索引的 specifier（group 节点在 identifiers 之外，保留）
 static NSArray *hk_listSpecifiersForIdents(id self, SEL _cmd, NSArray *idents) {
     NSArray *orig = origListSpecifiersForIdents ? ((NSArray *(*)(id, SEL, id))origListSpecifiersForIdents)(self, _cmd, idents) : nil;
-    return cc_filterSpecifierArray(orig);
+    @try {
+        if (![orig isKindOfClass:[NSArray class]]) return orig;
+        NSUInteger n = [idents isKindOfClass:[NSArray class]] ? idents.count : 0;
+        NSMutableArray *out = [NSMutableArray array];
+        for (NSUInteger i = 0; i < orig.count; i++) {
+            if (i < n && cc_rateIdentifierHit(idents[i])) continue;
+            [out addObject:orig[i]];
+        }
+        return out;
+    } @catch (__unused NSException *e) { return orig; }
 }
 
 static NSString *cc_listRowIdent(id self, NSIndexPath *ip) {
@@ -428,7 +464,7 @@ static NSString *cc_listRowIdent(id self, NSIndexPath *ip) {
 static UITableViewCell *hk_listCell(id self, SEL _cmd, __unused id tv, NSIndexPath *ip) {
     UITableViewCell *cell = origListCell ? ((UITableViewCell *(*)(id, SEL, id, id))origListCell)(self, _cmd, tv, ip) : nil;
     @try {
-        if (cc_specIsRate(nil, cc_listRowIdent(self, ip)) && cell) cell.hidden = YES;
+        if (cc_rateIdentifierHit(cc_listRowIdent(self, ip)) && cell) cell.hidden = YES;
     } @catch (__unused NSException *e) {}
     return cell;
 }
@@ -466,7 +502,18 @@ static BOOL cc_installOnSettingsClass(Class c) {
     BOOL installed = NO;
     NSString *cn = NSStringFromClass(c);
 
-    if ([cn isEqualToString:@"CCUISettingsListController"]) {
+    // 通用：repopulate 后剔除底层标识数组（两版控制器均有此方法）
+    Method mRep = class_getInstanceMethod(c, @selector(_repopulateModuleData));
+    if (mRep && !origRepopulate) {
+        origRepopulate = method_getImplementation(mRep);
+        class_replaceMethod(c, @selector(_repopulateModuleData), (IMP)hk_repopulate, method_getTypeEncoding(mRep));
+        installed = YES;
+    }
+
+    BOOL isList = [cn isEqualToString:@"CCUISettingsListController"];
+    BOOL isMod  = [cn isEqualToString:@"CCUISettingsModulesController"];
+
+    if (isList || (!isMod && class_getInstanceMethod(c, @selector(specifiers)))) {
         Method mSpec = class_getInstanceMethod(c, @selector(specifiers));
         if (mSpec && !origListSpecifiers) {
             origListSpecifiers = method_getImplementation(mSpec);
@@ -485,10 +532,9 @@ static BOOL cc_installOnSettingsClass(Class c) {
             class_replaceMethod(c, @selector(tableView:cellForRowAtIndexPath:), (IMP)hk_listCell, method_getTypeEncoding(mCell));
             installed = YES;
         }
-        return installed;
     }
 
-    if ([cn isEqualToString:@"CCUISettingsModulesController"]) {
+    if (isMod || class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:"))) {
         SEL s1 = NSSelectorFromString(@"_identifiersInSection:");
         Method m1 = class_getInstanceMethod(c, s1);
         if (m1 && !origModIdentsInSection) {
@@ -505,9 +551,8 @@ static BOOL cc_installOnSettingsClass(Class c) {
             class_replaceMethod(c, @selector(tableView:cellForRowAtIndexPath:), (IMP)hk_modCellForRow, method_getTypeEncoding(mCell));
             installed = YES;
         }
-        return installed;
     }
-    return NO;
+    return installed;
 }
 
 static BOOL gSettingsHooked = NO;
@@ -515,22 +560,25 @@ static BOOL gSettingsHooked = NO;
 static void cc_installSettingsHooks(void) {
     @try {
         if (gSettingsHooked) return;
+        if (cc_isSpringBoard()) return; // 设置页钩子仅装在 Preferences 进程
         BOOL any = NO;
-        // 固定类名：14+ ListController，11-13 ModulesController
         const char *names[] = {"CCUISettingsListController", "CCUISettingsModulesController"};
         for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
             Class c = objc_getClass(names[i]);
             if (c && cc_installOnSettingsClass(c)) any = YES;
         }
-        // 运行时兜底：兼容改名/重构（实现 _identifiersInSection: 的模块控制器）
+        // 运行时兜底：兼容改名/重构（具备 repopulate / identifiersInSection / specifiers 之一的控制中心设置控制器）
         unsigned int count = 0;
         Class *classes = objc_copyClassList(&count);
         if (classes) {
             for (unsigned int i = 0; i < count; i++) {
                 Class c = classes[i];
-                if (class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:"))) {
-                    if (cc_installOnSettingsClass(c)) any = YES;
-                }
+                NSString *cname = NSStringFromClass(c);
+                if (!([cname containsString:@"Settings"] || [cname containsString:@"ControlCenter"])) continue;
+                BOOL has = class_getInstanceMethod(c, @selector(_repopulateModuleData)) ||
+                           class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:")) ||
+                           class_getInstanceMethod(c, @selector(specifiers));
+                if (has && cc_installOnSettingsClass(c)) any = YES;
             }
             free(classes);
         }
@@ -538,9 +586,16 @@ static void cc_installSettingsHooks(void) {
     } @catch (__unused NSException *e) {}
 }
 
-// ControlCenterSettings bundle 加载通知：控制器类随 bundle 注册后再补挂，避免启动早期类未就绪落空
-static void cc_onSettingsBundleLoaded(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    cc_installSettingsHooks();
+// 监听系统 bundle 加载通知，ControlCenterSettings bundle 注册后再补挂设置钩子（对齐 CCSupport）
+static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
+                               CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
+    @try {
+        NSBundle *bundle = (__bridge NSBundle *)object;
+        if ([bundle isKindOfClass:[NSBundle class]] &&
+            [[bundle bundleIdentifier] isEqualToString:@"com.apple.ControlCenterSettings"]) {
+            cc_installSettingsHooks();
+        }
+    } @catch (__unused NSException *e) {}
 }
 
 #pragma mark - 拦截 Data 模块主动退出整个 CC 面板
@@ -592,9 +647,8 @@ static void cc_installSBHooks(void) {
 #pragma mark - Entry
 
 __attribute__((constructor)) static void cc_merge_init(void) {
-    // 监听 ControlCenterSettings bundle 加载，设置页控制器就绪后补挂隐藏钩子
     CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), NULL,
-        cc_onSettingsBundleLoaded, CFSTR("com.apple.ControlCenterSettings"), NULL,
+        cc_onBundleDidLoad, (CFStringRef)NSBundleDidLoadNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
     dispatch_async(dispatch_get_main_queue(), ^{
         cc_installAll();
