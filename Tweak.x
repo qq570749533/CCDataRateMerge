@@ -2,6 +2,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 // 合并 CCSwitchData（切 SIM）与 CCCellularRate（切 5G/4G）：
 //  - 在 Data 菜单内联复用 Rate 原生 5G/4G 菜单项（原生 handler + 勾选态）；
@@ -23,6 +26,7 @@ static void cc_tryHook(void);
 static void cc_installCtlHooks(void);
 static void cc_installSettingsHooks(void);
 static void cc_installSBHooks(void);
+static void cc_diagCollect(void);
 
 #pragma mark - 工具
 
@@ -589,8 +593,8 @@ static void cc_installSettingsHooks(void) {
 // 监听系统 bundle 加载通知，ControlCenterSettings bundle 注册后再补挂设置钩子（对齐 CCSupport）
 static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
                                CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
-    // 仅 Preferences 进程需要补挂设置钩子；SpringBoard 启动期加载大量 bundle，直接短路，避免进入 objc 消息调用。
-    if (!object || cc_isSpringBoard()) return;
+    // DIAG 临时：不按进程短路，两进程都采集；设置钩子内部各自判定。
+    if (!object) return;
     @try {
         NSBundle *bundle = (__bridge NSBundle *)object;
         if (![bundle isKindOfClass:[NSBundle class]]) return;
@@ -598,6 +602,7 @@ static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__
         if ([ident isKindOfClass:[NSString class]] &&
             [ident isEqualToString:@"com.apple.ControlCenterSettings"]) {
             cc_installSettingsHooks();
+            cc_diagCollect();
         }
     } @catch (__unused NSException *e) {}
 }
@@ -649,6 +654,117 @@ static void cc_installSBHooks(void) {
     } @catch (__unused NSException *e) {}
 }
 
+#pragma mark - === DIAG 只读采集（临时，定位后撤除）===
+
+static NSString *cc_diagPath(void) { return @"/var/mobile/Library/Preferences/ccdiag.log"; }
+
+static void cc_diagWrite(NSString *line) {
+    @try {
+        const char *p = [cc_diagPath() UTF8String];
+        FILE *fp = fopen(p, "a");
+        if (fp) {
+            NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+            fwrite([d bytes], 1, [d length], fp);
+            fclose(fp);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static NSString *cc_diagDesc(id v) {
+    @try {
+        if (!v) return @"(nil)";
+        if ([v isKindOfClass:[NSString class]]) return v;
+        if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSSet class]]) {
+            NSMutableString *s = [NSMutableString stringWithFormat:@"[%@](%lu)", NSStringFromClass([v class]), (unsigned long)[v count]];
+            for (id x in v) [s appendFormat:@" %@", cc_diagDesc(x)];
+            return s;
+        }
+        if ([v isKindOfClass:[NSDictionary class]]) {
+            NSMutableString *s = [NSMutableString stringWithFormat:@"{dict %lu}", (unsigned long)[v count]];
+            for (id k in v) [s appendFormat:@" %@=%@", k, cc_diagDesc([v objectForKey:k])];
+            return s;
+        }
+        return [NSString stringWithFormat:@"<%@>", NSStringFromClass([v class])];
+    } @catch (__unused NSException *e) { return @"(err)"; }
+}
+
+static BOOL cc_diagClsHit(NSString *n) {
+    return [n containsString:@"ControlCenter"] || [n containsString:@"Settings"] ||
+           [n containsString:@"Repository"] || [n containsString:@"ModuleManager"] ||
+           [n containsString:@"ListController"] || [n containsString:@"ModulesController"];
+}
+
+static void cc_diagDumpClasses(void) {
+    @try {
+        unsigned int cnt = 0;
+        Class *cs = objc_copyClassList(&cnt);
+        NSMutableString *out = [NSMutableString stringWithString:@"\n--- classes ---\n"];
+        SEL selKeys[] = { @selector(_repopulateModuleData), @selector(specifiers),
+                          NSSelectorFromString(@"_specifiersForIdentifiers:"),
+                          NSSelectorFromString(@"_identifiersInSection:"),
+                          NSSelectorFromString(@"_identifierAtIndexPath:"),
+                          @selector(tableView:cellForRowAtIndexPath:) };
+        const char *selNames[] = {"repopulate", "specifiers", "specifiersForIdents", "identsInSection", "identAtIndex", "cellForRow"};
+        for (unsigned int i = 0; i < cnt; i++) {
+            Class c = cs[i];
+            NSString *n = NSStringFromClass(c);
+            if (!cc_diagClsHit(n)) continue;
+            NSMutableString *m = [NSMutableString string];
+            for (int k = 0; k < 6; k++) {
+                if (class_getInstanceMethod(c, selKeys[k])) [m appendFormat:@" %s", selNames[k]];
+            }
+            [out appendFormat:@"%@{%@}\n", n, m];
+        }
+        if (cs) free(cs);
+        cc_diagWrite(out);
+    } @catch (__unused NSException *e) {}
+}
+
+static void cc_diagDumpIvars(id inst) {
+    @try {
+        if (!inst) return;
+        unsigned int ivcnt = 0;
+        Ivar *ivs = class_copyIvarList([inst class], &ivcnt);
+        NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> ivars:\n", NSStringFromClass([inst class])];
+        for (unsigned int i = 0; i < ivcnt; i++) {
+            const char *nm = ivar_getName(ivs[i]);
+            id v = object_getIvar(inst, ivs[i]);
+            NSString *desc = cc_diagDesc(v);
+            if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSArray class]] ||
+                [v isKindOfClass:[NSSet class]]) {
+                [out appendFormat:@"  %s = %@\n", nm, desc];
+            } else {
+                [out appendFormat:@"  %s = %@\n", nm, desc];
+            }
+        }
+        if (ivs) free(ivs);
+        cc_diagWrite(out);
+    } @catch (__unused NSException *e) {}
+}
+
+static void cc_diagWalkVC(UIViewController *vc, NSMutableSet *seen) {
+    @try {
+        if (!vc || [seen containsObject:vc]) return;
+        [seen addObject:vc];
+        NSString *cn = NSStringFromClass([vc class]);
+        if (cc_diagClsHit(cn)) cc_diagDumpIvars(vc);
+        for (UIViewController *ch in vc.childViewControllers) cc_diagWalkVC(ch, seen);
+        if (vc.presentedViewController) cc_diagWalkVC(vc.presentedViewController, seen);
+    } @catch (__unused NSException *e) {}
+}
+
+static void cc_diagCollect(void) {
+    @try {
+        cc_diagWrite([NSString stringWithFormat:@"\n===== collect pid=%d bundle=%@ sb=%@ =====\n",
+                      getpid(), [[NSBundle mainBundle] bundleIdentifier], cc_isSpringBoard() ? @"Y" : @"N"]);
+        cc_diagDumpClasses();
+        NSMutableSet *seen = [NSMutableSet set];
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (w.rootViewController) cc_diagWalkVC(w.rootViewController, seen);
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 #pragma mark - Entry
 
 __attribute__((constructor)) static void cc_merge_init(void) {
@@ -663,5 +779,11 @@ __attribute__((constructor)) static void cc_merge_init(void) {
                        dispatch_get_main_queue(), ^{ cc_installAll(); cc_scan(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ cc_installAll(); cc_scan(); });
+        // DIAG：多轮只读采集（进程启动后 + 设置页打开后）
+        cc_diagCollect();
+        for (NSNumber *t in @[@0.5, @1.5, @3.5, @6.0]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ cc_diagCollect(); });
+        }
     });
 }
