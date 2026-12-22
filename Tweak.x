@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag5";
+static NSString *const kDiagVersion = @"diag6";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -833,36 +833,20 @@ static void cc_diagDumpDetailSpecifiers(void) {
     } @catch (__unused NSException *e) {}
 }
 
-// 只读：dump 底层 provider/manager 的有序模块标识数组（设置页模块列表数据源）
+// 只读：枚举底层 provider/manager/repository 类是否存在及其方法签名。
+// 不实例化、不调用实例方法：裸 new 出未就绪实例在 SB 启动早期访问内部 ivar 会段错误崩溃。
 static void cc_diagDumpProviderIdents(void) {
     @try {
         const char *names[] = {"CCSModuleSettingsProvider", "CCUIModuleSettingsManager", "CCSModuleRepository"};
-        const char *selNames[] = {
-            "orderedUserEnabledModuleIdentifiers", "userDisabledModuleIdentifiers",
-            "orderedFixedModuleIdentifiers", "orderedEnabledModuleIdentifiers",
-            "loadableModuleIdentifiers", "_allProvidedModuleIdentifiers" };
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
             Class c = objc_getClass(names[i]);
-            if (!c) continue;
-            NSMutableString *out = [NSMutableString stringWithFormat:@"\n%s:\n", names[i]];
-            BOOL any = NO;
-            for (size_t k = 0; k < sizeof(selNames) / sizeof(selNames[0]); k++) {
-                SEL s = NSSelectorFromString([NSString stringWithUTF8String:selNames[k]]);
-                Method m = class_getInstanceMethod(c, s);
-                if (!m) continue;
-                any = YES;
-                id inst = nil;
-                if ([c respondsToSelector:@selector(sharedInstance)])
-                    inst = ((id(*)(id, SEL))objc_msgSend)(c, @selector(sharedInstance));
-                if (!inst) inst = [c new];
-                id arr = inst ? ((id(*)(id, SEL))objc_msgSend)(inst, s) : nil;
-                if ([arr isKindOfClass:[NSArray class]]) {
-                    [out appendFormat:@"  %s = [%lu] %@\n", selNames[k], (unsigned long)[arr count], arr];
-                } else {
-                    [out appendFormat:@"  %s = %@\n", selNames[k], cc_diagDesc(arr)];
-                }
+            if (!c) {
+                cc_diagWrite([NSString stringWithFormat:@"\n%s: <absent>\n", names[i]]);
+                continue;
             }
-            if (any) cc_diagWrite(out);
+            NSMutableString *out = [NSMutableString stringWithFormat:@"\n%s:\n", names[i]];
+            [out appendFormat:@"  methods:%@\n", cc_diagMethodNames(c)];
+            cc_diagWrite(out);
         }
     } @catch (__unused NSException *e) {}
 }
