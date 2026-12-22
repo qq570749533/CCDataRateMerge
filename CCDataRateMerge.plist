@@ -6,13 +6,7 @@
 	<dict>
 		<key>Bundles</key>
 		<array>
-			<string>com.apple.springboard</string>
 			<string>com.apple.Preferences</string>
-		</array>
-		<key>Executables</key>
-		<array>
-			<string>SpringBoard</string>
-			<string>Preferences</string>
 		</array>
 	</dict>
 </dict>

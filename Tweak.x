@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag9";
+static NSString *const kDiagVersion = @"diag10";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -159,7 +159,7 @@ static void cc_scan(void) {
 // 事件回调（layoutSubviews）可能高频，0.5s 内只真正全扫一次；挂载解析本身幂等。
 static NSTimeInterval gLastScan = 0;
 static void cc_scanThrottled(void) {
-    NSTimeInterval now = CACurrentMediaTime();
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
     if (gLastScan != 0 && now - gLastScan < 0.5) return;
     gLastScan = now;
     cc_scan();
@@ -296,7 +296,7 @@ static void cc_fixHeaderView(id view) {
             }
             CGRect vb = [view bounds];
             CGRect lf = [title frame];
-            [title setFrame:CGRectMake(0, lf.origin.y, CGRectGetWidth(vb), CGRectGetHeight(lf))];
+            [title setFrame:CGRectMake(0, lf.origin.y, vb.size.width, lf.size.height)];
         }
         if (subtitle && [subtitle respondsToSelector:@selector(setHidden:)]) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(subtitle, @selector(setHidden:), YES);
