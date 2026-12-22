@@ -4,6 +4,7 @@
 #import <objc/message.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <unistd.h>
 
 // 合并 CCSwitchData（切 SIM）与 CCCellularRate（切 5G/4G）：
@@ -13,6 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
+static NSString *const kDiagVersion = @"diag4";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -657,6 +659,13 @@ static void cc_installSBHooks(void) {
 
 static NSString *cc_diagPath(void) { return @"/var/mobile/Library/Preferences/ccdiag.log"; }
 
+extern int _NSGetExecutablePath(char *buf, uint32_t *bufsize);
+static NSString *cc_diagExecPath(void) {
+    char buf[4096]; uint32_t n = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &n) == 0) return [NSString stringWithUTF8String:buf];
+    return @"(unknown)";
+}
+
 static void cc_diagWrite(NSString *line) {
     @try {
         const char *p = [cc_diagPath() UTF8String];
@@ -687,6 +696,18 @@ static BOOL cc_diagClsHit(NSString *n) {
            [n containsString:@"ListController"] || [n containsString:@"ModulesController"];
 }
 
+static NSString *cc_diagMethodNames(Class c) {
+    @try {
+        unsigned int mc = 0; Method *ms = class_copyMethodList(c, &mc);
+        NSMutableString *s = [NSMutableString string];
+        for (unsigned int i = 0; i < mc; i++) {
+            [s appendFormat:@" %s", sel_getName(method_getName(ms[i]))];
+        }
+        if (ms) free(ms);
+        return s;
+    } @catch (__unused NSException *e) { return @""; }
+}
+
 static void cc_diagDumpClasses(void) {
     @try {
         unsigned int cnt = 0;
@@ -707,6 +728,11 @@ static void cc_diagDumpClasses(void) {
                 if (class_getInstanceMethod(c, selKeys[k])) [m appendFormat:@" %s", selNames[k]];
             }
             [out appendFormat:@"%@{%@}\n", n, m];
+            // 候选设置/列表控制器：额外列实例方法名，定位真实落点
+            if ([n containsString:@"ListController"] || [n hasSuffix:@"SettingsDetail"] ||
+                [n containsString:@"ModuleSettings"] || [n containsString:@"ModuleManager"]) {
+                [out appendFormat:@"  methods:%@\n", cc_diagMethodNames(c)];
+            }
         }
         if (cs) free(cs);
         cc_diagWrite(out);
@@ -745,8 +771,9 @@ static void cc_diagWalkVC(UIViewController *vc, NSMutableSet *seen) {
 static void cc_diagCollect(void) {
     @try {
         BOOL sb = cc_isSpringBoard();
-        cc_diagWrite([NSString stringWithFormat:@"\n===== collect pid=%d bundle=%@ sb=%@ =====\n",
-                      getpid(), [[NSBundle mainBundle] bundleIdentifier], sb ? @"Y" : @"N"]);
+        cc_diagWrite([NSString stringWithFormat:@"\n===== %@ pid=%d bundle=%@ exec=%@ sb=%@ =====\n",
+                      kDiagVersion, getpid(), [[NSBundle mainBundle] bundleIdentifier],
+                      cc_diagExecPath(), sb ? @"Y" : @"N"]);
         // 类名枚举只读运行时、不碰实例，两进程都安全；实例遍历只在 Preferences 进行。
         cc_diagDumpClasses();
         if (sb) return;
