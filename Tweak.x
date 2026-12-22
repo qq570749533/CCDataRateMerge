@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag11";
+static NSString *const kDiagVersion = @"diag12";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -611,10 +611,12 @@ static void cc_installSettingsHooks(void) {
 // 监听系统 bundle 加载通知，ControlCenterSettings bundle 注册后再补挂设置钩子（对齐 CCSupport）
 static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
                                CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
-    // 双进程都补挂设置钩子与采集（设置页宿主进程待真机确认）。
+    // 通知回调可能在后台 worker 线程；模块实例化/loadView/CA 事务必须在主线程，
+    // 因此只在回调线程做 bundle 判定，其余 hook/扫描/实例化全部投递主线程执行。
     if (!object) return;
+    NSBundle *bundle = nil;
     @try {
-        NSBundle *bundle = (__bridge NSBundle *)object;
+        bundle = (__bridge NSBundle *)object;
         if (![bundle isKindOfClass:[NSBundle class]]) return;
         NSString *ident = [bundle bundleIdentifier];
         if (![ident isKindOfClass:[NSString class]]) return;
@@ -624,13 +626,17 @@ static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__
                         [ident isEqualToString:@"netskao.ccswitchdatamodule"] ||
                         [ident isEqualToString:@"netskao.cccellularratemodule"];
         if (!ccBundle) return;
-        cc_diagWrite([NSString stringWithFormat:@"\n[onBundleDidLoad] %@\n", ident]);
-        cc_tryHook();
-        cc_installCtlHooks();
-        cc_installSettingsHooks();
-        cc_diagCollect();
-        cc_scan();
-    } @catch (__unused NSException *e) {}
+    } @catch (__unused NSException *e) { return; }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            cc_diagWrite(@"\n[onBundleDidLoad] cc bundle loaded\n");
+            cc_tryHook();
+            cc_installCtlHooks();
+            cc_installSettingsHooks();
+            cc_diagCollect();
+            cc_scan();
+        } @catch (__unused NSException *e) {}
+    });
 }
 
 
