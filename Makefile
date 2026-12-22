@@ -14,7 +14,8 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 # rootless 口径：control 架构字段固定 iphoneos-arm64e
 before-package::
 	@if [ -f "$(THEOS_STAGING_DIR)/DEBIAN/control" ]; then \
-		sed -i '' 's/^Architecture:.*/Architecture: iphoneos-arm64e/' "$(THEOS_STAGING_DIR)/DEBIAN/control"; \
+		sed -i.bak 's/^Architecture:.*/Architecture: iphoneos-arm64e/' "$(THEOS_STAGING_DIR)/DEBIAN/control"; \
+		rm -f "$(THEOS_STAGING_DIR)/DEBIAN/control.bak"; \
 	fi
 
 after-install::
