@@ -70,7 +70,7 @@ static BOOL cc_isDataInstance(id self) {
     return cc_classHit([self class]) == 1;
 }
 
-static int cc_resolve(UIView *v) {
+static void cc_resolve(UIView *v) {
     @try {
         id r = [v nextResponder];
         while (r) {
@@ -80,13 +80,12 @@ static int cc_resolve(UIView *v) {
                 NSString *ident = ivarObj(r, "_moduleIdentifier");
                 NSInteger hit = module ? cc_classHit([module class]) : 0;
                 if (hit == 0 && ident) hit = hitData(ident) ? 1 : (hitRate(ident) ? 2 : 0);
-                if (hit == 1) { gDataCvc = cvc; return 1; }
-                if (hit == 2) { gRateCtl = r; gRateCvc = cvc; gRateModule = module; return 2; }
+                if (hit == 1) { gDataCvc = cvc; return; }
+                if (hit == 2) { gRateCtl = r; gRateCvc = cvc; gRateModule = module; return; }
             }
             r = [r nextResponder];
         }
     } @catch (__unused NSException *e) {}
-    return 0;
 }
 
 static void cc_walk(UIView *v) {
@@ -154,7 +153,7 @@ static NSTimeInterval gLastFullScan = 0;
 
 static void cc_scan(void) {
     @try {
-        NSTimeInterval now = CACurrentMediaTime();
+        NSTimeInterval now = CFAbsoluteTimeGetCurrent();
         // 定位完成后跳过全树遍历；保留 4s 兜底重扫，覆盖面板关闭再打开后的实例重建。
         if (!gLocated || now - gLastFullScan > 4.0) {
             for (UIWindow *w in [UIApplication sharedApplication].windows) cc_walk(w);
@@ -169,7 +168,7 @@ static void cc_scan(void) {
 // 事件回调（layoutSubviews）可能高频，0.5s 内只真正全扫一次；挂载解析本身幂等。
 static NSTimeInterval gLastScan = 0;
 static void cc_scanThrottled(void) {
-    NSTimeInterval now = CACurrentMediaTime();
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
     if (gLastScan != 0 && now - gLastScan < 0.5) return;
     gLastScan = now;
     cc_scan();
@@ -532,7 +531,7 @@ static BOOL gLastStackFromData = NO;
 
 static BOOL cc_stackFromData(void) {
     @try {
-        NSTimeInterval now = CACurrentMediaTime();
+        NSTimeInterval now = CFAbsoluteTimeGetCurrent();
         if (gLastStackCheck != 0 && now - gLastStackCheck < 0.2) return gLastStackFromData;
         BOOL fromData = NO;
         NSArray *st = [NSThread callStackSymbols];
