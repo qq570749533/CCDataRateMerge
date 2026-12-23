@@ -11,7 +11,7 @@
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
 
-static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
+static id gDataCvc = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
 static id gManager = nil;
 
@@ -71,7 +71,7 @@ static int cc_resolve(UIView *v) {
                 id cvc    = ivarObj(r, "_contentViewController");
                 NSString *ident = ivarObj(r, "_moduleIdentifier");
                 NSString *mc = cls(module);
-                if (hitData(mc) || hitData(ident)) { gDataCtl = r; gDataCvc = cvc; gDataModule = module; return 1; }
+                if (hitData(mc) || hitData(ident)) { gDataCvc = cvc; return 1; }
                 if (hitRate(mc) || hitRate(ident)) { gRateCtl = r; gRateCvc = cvc; gRateModule = module; return 2; }
             }
             r = [r nextResponder];
