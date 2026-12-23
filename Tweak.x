@@ -14,6 +14,7 @@ static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
 static id gDataCvc = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
 static id gManager = nil;
+static BOOL gLocated = NO;
 
 static IMP origSetMenuItems = NULL;
 static BOOL gHooked = NO, gCtlHooked = NO;
@@ -37,29 +38,36 @@ static id ivarObj(id obj, const char *name) {
     } @catch (__unused NSException *e) { return nil; }
 }
 
-static NSString *cls(id o) { return o ? NSStringFromClass([o class]) : @"(nil)"; }
 static BOOL hitRate(NSString *s) { return s && [[s lowercaseString] containsString:@"cellularrate"]; }
 static BOOL hitData(NSString *s)  { return s && [[s lowercaseString] containsString:@"switchdata"]; }
 
-// Data 类判定按类名缓存：纯布尔结果缓存，不读实例变量，避免菜单重建高频重复父类链匹配
-static NSMutableDictionary *sDataClassCache = nil;
+// 类层级命中缓存：纯枚举结果缓存，不读实例变量；0=none 1=data 2=rate，
+// 避免菜单重建/视图扫描高频重复父类链匹配与字符串小写分配。
+static NSMutableDictionary *sClassHitCache = nil;
+
+static NSInteger cc_classHit(Class c) {
+    @try {
+        if (!c) return 0;
+        NSString *cn = NSStringFromClass(c);
+        if (!sClassHitCache) sClassHitCache = [[NSMutableDictionary alloc] init];
+        NSNumber *cached = sClassHitCache[cn];
+        if (cached) return cached.integerValue;
+        NSInteger hit = 0;
+        Class cur = c;
+        while (cur) {
+            NSString *name = NSStringFromClass(cur);
+            if (hitData(name)) { hit = 1; break; }
+            if (hitRate(name)) { hit = 2; break; }
+            cur = class_getSuperclass(cur);
+        }
+        sClassHitCache[cn] = @(hit);
+        return hit;
+    } @catch (__unused NSException *e) {}
+    return 0;
+}
 
 static BOOL cc_isDataInstance(id self) {
-    @try {
-        Class c = [self class];
-        NSString *cn = NSStringFromClass(c);
-        if (!sDataClassCache) sDataClassCache = [[NSMutableDictionary alloc] init];
-        NSNumber *cached = sDataClassCache[cn];
-        if (cached) return cached.boolValue;
-        BOOL ok = NO;
-        while (c) {
-            if (hitData(NSStringFromClass(c))) { ok = YES; break; }
-            c = class_getSuperclass(c);
-        }
-        sDataClassCache[cn] = @(ok);
-        return ok;
-    } @catch (__unused NSException *e) {}
-    return NO;
+    return cc_classHit([self class]) == 1;
 }
 
 static int cc_resolve(UIView *v) {
@@ -70,9 +78,10 @@ static int cc_resolve(UIView *v) {
                 id module = ivarObj(r, "_contentModule");
                 id cvc    = ivarObj(r, "_contentViewController");
                 NSString *ident = ivarObj(r, "_moduleIdentifier");
-                NSString *mc = cls(module);
-                if (hitData(mc) || hitData(ident)) { gDataCvc = cvc; return 1; }
-                if (hitRate(mc) || hitRate(ident)) { gRateCtl = r; gRateCvc = cvc; gRateModule = module; return 2; }
+                NSInteger hit = module ? cc_classHit([module class]) : 0;
+                if (hit == 0 && ident) hit = hitData(ident) ? 1 : (hitRate(ident) ? 2 : 0);
+                if (hit == 1) { gDataCvc = cvc; return 1; }
+                if (hit == 2) { gRateCtl = r; gRateCvc = cvc; gRateModule = module; return 2; }
             }
             r = [r nextResponder];
         }
@@ -141,9 +150,17 @@ static void cc_hideRate(void) {
     } @catch (__unused NSException *e) {}
 }
 
+static NSTimeInterval gLastFullScan = 0;
+
 static void cc_scan(void) {
     @try {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) cc_walk(w);
+        NSTimeInterval now = CACurrentMediaTime();
+        // 定位完成后跳过全树遍历；保留 4s 兜底重扫，覆盖面板关闭再打开后的实例重建。
+        if (!gLocated || now - gLastFullScan > 4.0) {
+            for (UIWindow *w in [UIApplication sharedApplication].windows) cc_walk(w);
+            gLastFullScan = now;
+            gLocated = (gDataCvc && gRateCvc);
+        }
         cc_ensureRateInstance();
         cc_hideRate();
     } @catch (__unused NSException *e) {}
@@ -238,25 +255,24 @@ static void cc_appendRateItems(id self) {
                 }
                 if (!dup) [mut addObject:ri];
             }
-            if (origSetMenuItems) ((void (*)(id, SEL, id))origSetMenuItems)(self, @selector(setMenuItems:), mut);
         } else {
             // 兜底：Rate 原生项取不到，保留单一入口项唤起 Rate
             Class itemCls = objc_getClass("CCUIMenuModuleItem");
-            if (!itemCls) return;
-            void (^handler)(void) = ^{
-                if (!gRateCvc) cc_scan();
-                cc_openNative(gRateCvc);
-            };
-            NSString *entryIdent = [kRateIdentPrefix stringByAppendingString:@"entry"];
-            id alloced = ((id (*)(id, SEL))objc_msgSend)(itemCls, @selector(alloc));
-            id item = ((id (*)(id, SEL, id, id, void (^)(void)))objc_msgSend)(
-                alloced, @selector(initWithTitle:identifier:handler:),
-                @"切换 4G / 5G 速率", entryIdent, handler);
-            if (item) {
-                [mut addObject:item];
-                if (origSetMenuItems) ((void (*)(id, SEL, id))origSetMenuItems)(self, @selector(setMenuItems:), mut);
+            if (itemCls) {
+                void (^handler)(void) = ^{
+                    if (!gRateCvc) cc_scan();
+                    cc_openNative(gRateCvc);
+                };
+                NSString *entryIdent = [kRateIdentPrefix stringByAppendingString:@"entry"];
+                id alloced = ((id (*)(id, SEL))objc_msgSend)(itemCls, @selector(alloc));
+                id item = ((id (*)(id, SEL, id, id, void (^)(void)))objc_msgSend)(
+                    alloced, @selector(initWithTitle:identifier:handler:),
+                    @"切换 4G / 5G 速率", entryIdent, handler);
+                if (item) [mut addObject:item];
             }
         }
+        if (origSetMenuItems && mut.count > 0)
+            ((void (*)(id, SEL, id))origSetMenuItems)(self, @selector(setMenuItems:), mut);
     } @catch (__unused NSException *e) {}
 }
 
@@ -408,18 +424,32 @@ static NSArray *hk_specifiers(id self, SEL _cmd) {
     return cc_filterSpecifiers(orig);
 }
 
-// 主动调框架内部方法取该行模块标识（只读，不改任何集合）
+// 主动调框架内部方法取该行模块标识（只读，不改任何集合）；
+// 同一行在 cellForRow/heightForRow 间复用结果，避免重复读 ivar/字典。
+static SEL sSelIdentAtIndex = NULL;
+static SEL sSelSpecAtIndex = NULL;
+static NSIndexPath *sLastIp = nil;
+static NSString *sLastIdent = nil;
+
 static NSString *cc_rowIdent(id self, NSIndexPath *ip) {
     @try {
+        if (!sSelIdentAtIndex) {
+            sSelIdentAtIndex = NSSelectorFromString(@"_identifierAtIndexPath:");
+            sSelSpecAtIndex = NSSelectorFromString(@"specifierAtIndexPath:");
+        }
+        if (sLastIp && [sLastIp isEqual:ip]) return sLastIdent;
+        NSString *ident = nil;
         if (origIdentAtIndex) {
-            id ident = ((id (*)(id, SEL, id))origIdentAtIndex)(self, NSSelectorFromString(@"_identifierAtIndexPath:"), ip);
-            if ([ident isKindOfClass:[NSString class]] && [(NSString *)ident length]) return ident;
+            id v = ((id (*)(id, SEL, id))origIdentAtIndex)(self, sSelIdentAtIndex, ip);
+            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) ident = v;
         }
-        if (origSpecifierAtIndex) {
-            id sp = ((id (*)(id, SEL, id))origSpecifierAtIndex)(self, NSSelectorFromString(@"specifierAtIndexPath:"), ip);
-            NSString *mi = cc_specModuleIdent(sp);
-            if (mi.length) return mi;
+        if (!ident && origSpecifierAtIndex) {
+            id sp = ((id (*)(id, SEL, id))origSpecifierAtIndex)(self, sSelSpecAtIndex, ip);
+            ident = cc_specModuleIdent(sp);
         }
+        sLastIp = ip;
+        sLastIdent = ident;
+        return ident;
     } @catch (__unused NSException *e) {}
     return nil;
 }
@@ -497,11 +527,19 @@ static void cc_installSettingsHooks(void) {
 static IMP origSBAnimated = NULL;
 static IMP origSBAnimatedComp = NULL;
 static BOOL gSBHooked = NO;
+static NSTimeInterval gLastStackCheck = 0;
+static BOOL gLastStackFromData = NO;
 
 static BOOL cc_stackFromData(void) {
     @try {
+        NSTimeInterval now = CACurrentMediaTime();
+        if (gLastStackCheck != 0 && now - gLastStackCheck < 0.2) return gLastStackFromData;
+        BOOL fromData = NO;
         NSArray *st = [NSThread callStackSymbols];
-        for (NSString *f in st) { if ([f containsString:@"CCSwitchDataModule"]) return YES; }
+        for (NSString *f in st) { if ([f containsString:@"CCSwitchDataModule"]) { fromData = YES; break; } }
+        gLastStackCheck = now;
+        gLastStackFromData = fromData;
+        return fromData;
     } @catch (__unused NSException *e) {}
     return NO;
 }
