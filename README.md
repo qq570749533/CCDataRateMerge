@@ -19,7 +19,7 @@
 
 - `CCSwitchDataModuleViewController - setMenuItems:`
 - `CCUIMenuModuleItemView - layoutSubviews`
-- 设置页两版控制器：`CCUISettingsListController`（specifiers / `_specifiersForIdentifiers:` 体系）与 `CCUISettingsModulesController`（identifier 数组体系）共用 `_repopulateModuleData`，在重建后从 `_enabledIdentifiers` / `_disabledIdentifiers` 剔除 Rate；ListController 兜底按 specifier 过滤，cell 按行标识兜底隐藏；运行时枚举含 Settings/ControlCenter 且实现相应方法的控制器兜底补挂。
+- `CCUISettingsListController`：`_identifiersInSection:`、`_specifiersForIdentifiers:`、`specifiers`、`specifierAtIndexPath:`、`_identifierAtIndexPath:`、`tableView:cellForRowAtIndexPath:`、`tableView:heightForRowAtIndexPath:`
 - `SBControlCenterController - dismissAnimated:`、`dismissAnimated:completion:`
 
 ## 文件
@@ -44,6 +44,4 @@ make package FINALPACKAGE=1
 包内 `CCCellularRateModule`、`CCSwitchDataModule` 两个 `.bundle` 模块和 `CCCellularRateTool` 为 Netskao 上游二进制，源码不在本仓库；本仓库只包含自研合并 hook。
 
 ## 变更记录
-- 修复隐藏失效：设置/可添加模块列表的真实控制器为 `CCUISettingsModulesController`（持有 enabled/disabled 标识数组与 descriptions 字典），旧版钩子误挂到仅实现 `specifiers` 的 `CCUISettingsListController`，多数目标方法在后者上不存在导致落空；改为在数据源层 `_identifiersInSection:` 剔除 Rate 标识，cell 按标识/标题兜底隐藏，并补运行时类枚举兜底。
-- 安全优化（行为与功能不变）：Data 类判定按类名缓存纯布尔结果；ivar 解析保持基线逐对象 `class_getInstanceVariable`，不做跨类 Ivar 复用（避免上一轮安全模式回归）。
-- 撤除诊断探针：移除设置页类/方法/ivar/仓库元数据临时采集代码；bundle 加载通知回调加进程闸门（SpringBoard 启动期直接短路）与对象判空，仅 Preferences 进程补挂设置钩子。
+- 安全优化（行为与功能不变）：Data 类判定按类名缓存纯布尔结果、specifier 标识键数组静态化；ivar 解析保持基线逐对象 `class_getInstanceVariable`，不做跨类 Ivar 复用（避免上一轮安全模式回归）。
