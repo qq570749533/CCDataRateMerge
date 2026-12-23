@@ -14,7 +14,7 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag12";
+static NSString *const kDiagVersion = @"diag13";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -713,18 +713,6 @@ static void cc_diagWrite(NSString *line) {
     } @catch (__unused NSException *e) {}
 }
 
-// 极简描述：只判空/类名/count，不遍历元素、不 retain 元素
-static NSString *cc_diagDesc(id v) {
-    @try {
-        if (!v) return @"(nil)";
-        if ([v isKindOfClass:[NSString class]]) return v;
-        if ([v isKindOfClass:[NSArray class]]) return [NSString stringWithFormat:@"[array %lu]", (unsigned long)[v count]];
-        if ([v isKindOfClass:[NSSet class]]) return [NSString stringWithFormat:@"[set %lu]", (unsigned long)[v count]];
-        if ([v isKindOfClass:[NSDictionary class]]) return [NSString stringWithFormat:@"{dict %lu}", (unsigned long)[v count]];
-        return [NSString stringWithFormat:@"<%@>", NSStringFromClass([v class])];
-    } @catch (__unused NSException *e) { return @"(err)"; }
-}
-
 static BOOL cc_diagClsHit(NSString *n) {
     return [n containsString:@"ControlCenter"] || [n containsString:@"Settings"] ||
            [n containsString:@"Repository"] || [n containsString:@"ModuleManager"] ||
@@ -741,24 +729,6 @@ static NSString *cc_diagMethodNames(Class c) {
         if (ms) free(ms);
         return s;
     } @catch (__unused NSException *e) { return @""; }
-}
-
-static NSString *cc_diagSuperChain(id o) {
-    @try {
-        NSMutableString *s = [NSMutableString string];
-        Class c = [o class];
-        while (c) { [s appendFormat:@"%@ -> ", NSStringFromClass(c)]; c = class_getSuperclass(c); }
-        return s;
-    } @catch (__unused NSException *e) { return @""; }
-}
-
-static BOOL cc_diagIsSettingsVC(NSString *n) {
-    return [n containsString:@"ControlCenterSettingsDetail"] ||
-           [n containsString:@"MCCSettingsDetail"] ||
-           [n containsString:@"ProvidedListController"] ||
-           [n containsString:@"SettingsListController"] ||
-           [n containsString:@"SettingsModulesController"] ||
-           [n containsString:@"ModuleDescription"];
 }
 
 static void cc_diagDumpClasses(void) {
@@ -794,98 +764,6 @@ static void cc_diagDumpClasses(void) {
     } @catch (__unused NSException *e) {}
 }
 
-static void cc_diagDumpIvars(id inst) {
-    @try {
-        if (!inst) return;
-        unsigned int ivcnt = 0;
-        Ivar *ivs = class_copyIvarList([inst class], &ivcnt);
-        NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> ivars:\n", NSStringFromClass([inst class])];
-        for (unsigned int i = 0; i < ivcnt; i++) {
-            const char *nm = ivar_getName(ivs[i]);
-            @try {
-                id v = object_getIvar(inst, ivs[i]);
-                [out appendFormat:@"  %s = %@\n", nm, cc_diagDesc(v)];
-            } @catch (__unused NSException *e) {}
-        }
-        if (ivs) free(ivs);
-        cc_diagWrite(out);
-    } @catch (__unused NSException *e) {}
-}
-
-static void cc_diagWalkVC(UIViewController *vc, NSMutableSet *seen) {
-    @try {
-        if (!vc || [seen containsObject:vc]) return;
-        [seen addObject:vc];
-        NSString *cn = NSStringFromClass([vc class]);
-        if (cc_diagClsHit(cn)) cc_diagDumpIvars(vc);
-        for (UIViewController *ch in vc.childViewControllers) cc_diagWalkVC(ch, seen);
-        if (vc.presentedViewController) cc_diagWalkVC(vc.presentedViewController, seen);
-    } @catch (__unused NSException *e) {}
-}
-
-// 只读：把单个 PSSpecifier 的可读字段写成一行（不 retain、不解构内部）
-static NSString *cc_diagSpecLine(id sp) {
-    @try {
-        if (!sp) return @"(nil)";
-        NSString *ident = nil, *label = nil;
-        if ([sp respondsToSelector:@selector(identifier)])
-            ident = [sp performSelector:@selector(identifier)];
-        if ([sp respondsToSelector:@selector(name)])
-            label = [sp performSelector:@selector(name)];
-        NSMutableString *props = [NSMutableString string];
-        id pv = ivarObj(sp, "_properties");
-        if ([pv isKindOfClass:[NSDictionary class]]) {
-            NSArray *keys = [(NSDictionary *)pv allKeys];
-            for (id k in keys) {
-                id v = [(NSDictionary *)pv objectForKey:k];
-                if ([v isKindOfClass:[NSString class]])
-                    [props appendFormat:@" %@=\"%@\"", k, v];
-                else
-                    [props appendFormat:@" %@=<%@>", k, cls(v)];
-            }
-        }
-        return [NSString stringWithFormat:@"ident=%@ label=%@%@", cc_diagDesc(ident), cc_diagDesc(label), props];
-    } @catch (__unused NSException *e) { return @"(err)"; }
-}
-
-// 遍历 VC 树，收集控制中心设置列表候选控制器（只读）
-static void cc_diagWalkDetail(UIViewController *vc, NSMutableSet *seen, NSMutableArray *details) {
-    @try {
-        if (!vc || [seen containsObject:vc]) return;
-        [seen addObject:vc];
-        NSString *cn = NSStringFromClass([vc class]);
-        if (cc_diagIsSettingsVC(cn)) [details addObject:vc];
-        for (UIViewController *ch in vc.childViewControllers) cc_diagWalkDetail(ch, seen, details);
-        if (vc.presentedViewController) cc_diagWalkDetail(vc.presentedViewController, seen, details);
-    } @catch (__unused NSException *e) {}
-}
-
-static void cc_diagDumpDetailSpecifiers(void) {
-    @try {
-        NSMutableSet *seen = [NSMutableSet set];
-        for (UIWindow *w in [UIApplication sharedApplication].windows) {
-            if (!w.rootViewController) continue;
-            NSMutableArray *details = [NSMutableArray array];
-            cc_diagWalkDetail(w.rootViewController, seen, details);
-            for (UIViewController *d in details) {
-                NSMutableString *out = [NSMutableString stringWithFormat:@"\n<%@> chain: %@\n",
-                    NSStringFromClass([d class]), cc_diagSuperChain(d)];
-                if ([d respondsToSelector:@selector(specifiers)]) {
-                    NSArray *sps = [d performSelector:@selector(specifiers)];
-                    if ([sps isKindOfClass:[NSArray class]]) {
-                        for (id sp in sps) [out appendFormat:@"  - %@\n", cc_diagSpecLine(sp)];
-                    } else {
-                        [out appendFormat:@"  (specifiers=%@)\n", cc_diagDesc(sps)];
-                    }
-                } else {
-                    [out appendFormat:@"  (no specifiers)\n"];
-                }
-                cc_diagWrite(out);
-            }
-        }
-    } @catch (__unused NSException *e) {}
-}
-
 // 只读：枚举底层 provider/manager/repository 类是否存在及其方法签名。
 // 不实例化、不调用实例方法：裸 new 出未就绪实例在 SB 启动早期访问内部 ivar 会段错误崩溃。
 static void cc_diagDumpProviderIdents(void) {
@@ -910,17 +788,11 @@ static void cc_diagCollect(void) {
         cc_diagWrite([NSString stringWithFormat:@"\n===== %@ pid=%d bundle=%@ exec=%@ sb=%@ =====\n",
                       kDiagVersion, getpid(), [[NSBundle mainBundle] bundleIdentifier],
                       cc_diagExecPath(), sb ? @"Y" : @"N"]);
-        // 类名枚举只读运行时、不碰实例，两进程都安全
+        // 类名枚举只读运行时、不碰实例、不发实例消息，两进程都安全
         cc_diagDumpClasses();
-        // 设置页详情控制器与底层 provider 标识数组（两进程都遍历 windows 定位候选 VC）
-        cc_diagDumpDetailSpecifiers();
         cc_diagDumpProviderIdents();
-        if (!sb) {
-            NSMutableSet *seen = [NSMutableSet set];
-            for (UIWindow *w in [UIApplication sharedApplication].windows) {
-                if (w.rootViewController) cc_diagWalkVC(w.rootViewController, seen);
-            }
-        }
+        // 注意：Preferences 进程不再遍历 VC 树 / 读 ivar / 调 specifiers——
+        // 遍历已存在控制器读 ivar 会读到野指针，objc_retain 触发 EXC_BAD_ACCESS（diag12 实证）。
     } @catch (__unused NSException *e) {}
 }
 
