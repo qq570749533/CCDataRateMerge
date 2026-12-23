@@ -2,10 +2,6 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <unistd.h>
 
 // 合并 CCSwitchData（切 SIM）与 CCCellularRate（切 5G/4G）：
 //  - 在 Data 菜单内联复用 Rate 原生 5G/4G 菜单项（原生 handler + 勾选态）；
@@ -14,7 +10,6 @@
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
-static NSString *const kDiagVersion = @"diag13";
 
 static id gDataCtl = nil, gDataCvc = nil, gDataModule = nil;
 static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
@@ -28,8 +23,6 @@ static void cc_tryHook(void);
 static void cc_installCtlHooks(void);
 static void cc_installSettingsHooks(void);
 static void cc_installSBHooks(void);
-static void cc_diagCollect(void);
-static void cc_diagWrite(NSString *line);
 
 #pragma mark - 工具
 
@@ -159,7 +152,7 @@ static void cc_scan(void) {
 // 事件回调（layoutSubviews）可能高频，0.5s 内只真正全扫一次；挂载解析本身幂等。
 static NSTimeInterval gLastScan = 0;
 static void cc_scanThrottled(void) {
-    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    NSTimeInterval now = CACurrentMediaTime();
     if (gLastScan != 0 && now - gLastScan < 0.5) return;
     gLastScan = now;
     cc_scan();
@@ -296,7 +289,7 @@ static void cc_fixHeaderView(id view) {
             }
             CGRect vb = [view bounds];
             CGRect lf = [title frame];
-            [title setFrame:CGRectMake(0, lf.origin.y, vb.size.width, lf.size.height)];
+            [title setFrame:CGRectMake(0, lf.origin.y, CGRectGetWidth(vb), CGRectGetHeight(lf))];
         }
         if (subtitle && [subtitle respondsToSelector:@selector(setHidden:)]) {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(subtitle, @selector(setHidden:), YES);
@@ -322,19 +315,12 @@ static void cc_tryHook(void) {
     @try {
         if (gHooked) return;
         Class c = objc_getClass("CCSwitchDataModuleViewController");
-        if (!c) {
-            cc_diagWrite(@"\n[tryHook] CCSwitchDataModuleViewController absent\n");
-            return;
-        }
+        if (!c) return;
         Method m = class_getInstanceMethod(c, @selector(setMenuItems:));
-        if (!m) {
-            cc_diagWrite(@"\n[tryHook] setMenuItems: method missing on CCSwitchDataModuleViewController\n");
-            return;
-        }
+        if (!m) return;
         origSetMenuItems = method_getImplementation(m);
         class_replaceMethod(c, @selector(setMenuItems:), (IMP)cc_setMenuItems_hook, method_getTypeEncoding(m));
         gHooked = YES;
-        cc_diagWrite(@"\n[tryHook] setMenuItems: hooked on CCSwitchDataModuleViewController\n");
     } @catch (__unused NSException *e) {}
 }
 
@@ -353,17 +339,9 @@ static void cc_installCtlHooks(void) {
     } @catch (__unused NSException *e) {}
 }
 
-#pragma mark - 设置页（Preferences 进程）隐藏 Rate 模块
-// 控制器分两版：iOS14+ CCUISettingsListController（specifiers / _specifiersForIdentifiers: 体系），
-// iOS11-13 CCUISettingsModulesController（identifier 数组体系）。两版共用底层
-// _enabledIdentifiers / _disabledIdentifiers 与 _repopulateModuleData（对齐 CCSupport Shared 组）。
-// 主路径：orig 重建标识集合后从两段数组剔除 Rate；specifier/cell 层仅作兜底隐藏。
-
-static BOOL cc_isSpringBoard(void) {
-    @try { return [[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.apple.springboard"]; }
-    @catch (__unused NSException *e) {}
-    return NO;
-}
+#pragma mark - 设置页（Preferences 进程）隐藏 Rate 行
+// 只读返回层剔除 Rate 标识/行 + 显示层隐藏 cell；覆盖两版控制器体系
+// （specifiers 体系 / identifiers 数组体系）与 repopulate 底层标识数组。
 
 static BOOL cc_rateIdentifierHit(id ident) {
     @try {
@@ -374,7 +352,7 @@ static BOOL cc_rateIdentifierHit(id ident) {
     return NO;
 }
 
-// PSSpecifier 上读模块标识：先 identifier 属性，再 _properties 字典常见键
+// 从 PSSpecifier 的 _properties 字典读模块标识（键数组静态化，避免逐条临时分配）
 static NSString *cc_specIdentifier(id sp) {
     @try {
         if (!sp) return nil;
@@ -417,7 +395,7 @@ static NSArray *cc_filterSpecifierArray(NSArray *src) {
     } @catch (__unused NSException *e) { return src; }
 }
 
-// ---- 通用：repopulate 后从底层标识数组剔除 Rate（两版控制器均有此方法）----
+// ---- 通用：repopulate 后从底层标识数组剔除 Rate（两版控制器共用）----
 static IMP origRepopulate = NULL;
 
 static void cc_pruneRateFromArray(id arr) {
@@ -436,7 +414,7 @@ static void hk_repopulate(id self, SEL _cmd) {
     } @catch (__unused NSException *e) {}
 }
 
-// ---- iOS 14+：CCUISettingsListController（PSSpecifier 体系）----
+// ---- iOS14+：specifiers 体系 ----
 static IMP origListSpecifiers = NULL;
 static IMP origListSpecifiersForIdents = NULL;
 static IMP origListCell = NULL;
@@ -483,7 +461,7 @@ static UITableViewCell *hk_listCell(id self, SEL _cmd, __unused id tv, NSIndexPa
     return cell;
 }
 
-// ---- iOS 11-13：CCUISettingsModulesController（identifier 数组体系）----
+// ---- iOS11-13：identifiers 数组体系 ----
 static IMP origModIdentsInSection = NULL;
 static IMP origModCellForRow = NULL;
 static IMP origModIdentAtIndex = NULL;
@@ -566,9 +544,6 @@ static BOOL cc_installOnSettingsClass(Class c) {
             installed = YES;
         }
     }
-    if (installed) {
-        cc_diagWrite([NSString stringWithFormat:@"\n[hook] installed on %@\n", cn]);
-    }
     return installed;
 }
 
@@ -596,8 +571,7 @@ static void cc_installSettingsHooks(void) {
                 NSString *cname = NSStringFromClass(c);
                 BOOL hitName = [cname containsString:@"Settings"] || [cname containsString:@"ControlCenter"] ||
                     [cname containsString:@"Provided"] || [cname hasSuffix:@"Detail"] ||
-                    [cname containsString:@"ModulesController"] || [cname containsString:@"ModuleDescription"] ||
-                    [cname containsString:@"Preferences"];
+                    [cname containsString:@"ModulesController"];
                 if (!hitName) continue;
                 BOOL has = class_getInstanceMethod(c, @selector(_repopulateModuleData)) ||
                            class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:")) ||
@@ -609,38 +583,6 @@ static void cc_installSettingsHooks(void) {
         if (any) gSettingsHooked = YES;
     } @catch (__unused NSException *e) {}
 }
-
-// 监听系统 bundle 加载通知，ControlCenterSettings bundle 注册后再补挂设置钩子（对齐 CCSupport）
-static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
-                               CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
-    // 通知回调可能在后台 worker 线程；模块实例化/loadView/CA 事务必须在主线程，
-    // 因此只在回调线程做 bundle 判定，其余 hook/扫描/实例化全部投递主线程执行。
-    if (!object) return;
-    NSBundle *bundle = nil;
-    @try {
-        bundle = (__bridge NSBundle *)object;
-        if (![bundle isKindOfClass:[NSBundle class]]) return;
-        NSString *ident = [bundle bundleIdentifier];
-        if (![ident isKindOfClass:[NSString class]]) return;
-        // 控制中心相关 bundle（设置面板 / 切SIM / 切速率）可能晚于 constructor 加载，
-        // 收到加载通知后补挂 Data 菜单 hook、菜单视图 hook 与设置钩子，覆盖晚加载时序。
-        BOOL ccBundle = [ident isEqualToString:@"com.apple.ControlCenterSettings"] ||
-                        [ident isEqualToString:@"netskao.ccswitchdatamodule"] ||
-                        [ident isEqualToString:@"netskao.cccellularratemodule"];
-        if (!ccBundle) return;
-    } @catch (__unused NSException *e) { return; }
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @try {
-            cc_diagWrite(@"\n[onBundleDidLoad] cc bundle loaded\n");
-            cc_tryHook();
-            cc_installCtlHooks();
-            cc_installSettingsHooks();
-            cc_diagCollect();
-            cc_scan();
-        } @catch (__unused NSException *e) {}
-    });
-}
-
 
 #pragma mark - 拦截 Data 模块主动退出整个 CC 面板
 // 切 SIM 后 Data 动作回调主动调 SBControlCenterController dismissAnimated: 退出整个面板；
@@ -688,119 +630,29 @@ static void cc_installSBHooks(void) {
     } @catch (__unused NSException *e) {}
 }
 
-#pragma mark - === DIAG 只读采集（临时，定位后撤除）===
-
-static NSString *cc_diagPath(void) { return @"/var/mobile/Library/Preferences/ccdiag.log"; }
-
-extern int _NSGetExecutablePath(char *buf, uint32_t *bufsize);
-static NSString *cc_diagExecPath(void) {
-    char buf[4096]; uint32_t n = sizeof(buf);
-    if (_NSGetExecutablePath(buf, &n) == 0) return [NSString stringWithUTF8String:buf];
-    return @"(unknown)";
-}
-
-static void cc_diagWrite(NSString *line) {
+// 监听系统 bundle 加载通知，控制中心相关 bundle 晚于 constructor 加载时补挂钩子。
+// 通知回调可能在后台 worker 线程：这里只做 bundle 判定，hook/扫描/实例化全部投递主线程。
+static void cc_onBundleDidLoad(CFNotificationCenterRef __unused center, void *__unused observer,
+                               CFStringRef __unused name, const void *object, CFDictionaryRef __unused userInfo) {
+    if (!object) return;
     @try {
-        NSArray *paths = @[cc_diagPath(), @"/var/tmp/ccdiag.log"];
-        NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
-        for (NSString *p in paths) {
-            FILE *fp = fopen([p UTF8String], "a");
-            if (fp) {
-                fwrite([d bytes], 1, [d length], fp);
-                fclose(fp);
-            }
-        }
-    } @catch (__unused NSException *e) {}
-}
-
-static BOOL cc_diagClsHit(NSString *n) {
-    return [n containsString:@"ControlCenter"] || [n containsString:@"Settings"] ||
-           [n containsString:@"Repository"] || [n containsString:@"ModuleManager"] ||
-           [n containsString:@"ListController"] || [n containsString:@"ModulesController"];
-}
-
-static NSString *cc_diagMethodNames(Class c) {
-    @try {
-        unsigned int mc = 0; Method *ms = class_copyMethodList(c, &mc);
-        NSMutableString *s = [NSMutableString string];
-        for (unsigned int i = 0; i < mc; i++) {
-            [s appendFormat:@" %s", sel_getName(method_getName(ms[i]))];
-        }
-        if (ms) free(ms);
-        return s;
-    } @catch (__unused NSException *e) { return @""; }
-}
-
-static void cc_diagDumpClasses(void) {
-    @try {
-        unsigned int cnt = 0;
-        Class *cs = objc_copyClassList(&cnt);
-        NSMutableString *out = [NSMutableString stringWithString:@"\n--- classes ---\n"];
-        SEL selKeys[] = { @selector(_repopulateModuleData), @selector(specifiers),
-                          NSSelectorFromString(@"_specifiersForIdentifiers:"),
-                          NSSelectorFromString(@"_identifiersInSection:"),
-                          NSSelectorFromString(@"_identifierAtIndexPath:"),
-                          @selector(tableView:cellForRowAtIndexPath:) };
-        const char *selNames[] = {"repopulate", "specifiers", "specifiersForIdents", "identsInSection", "identAtIndex", "cellForRow"};
-        for (unsigned int i = 0; i < cnt; i++) {
-            Class c = cs[i];
-            NSString *n = NSStringFromClass(c);
-            if (!cc_diagClsHit(n)) continue;
-            NSMutableString *m = [NSMutableString string];
-            for (int k = 0; k < 6; k++) {
-                if (class_getInstanceMethod(c, selKeys[k])) [m appendFormat:@" %s", selNames[k]];
-            }
-            [out appendFormat:@"%@{%@}\n", n, m];
-            // 候选设置/列表控制器：额外列实例方法名，定位真实落点
-            if ([n containsString:@"ListController"] || [n hasSuffix:@"SettingsDetail"] ||
-                [n containsString:@"ModuleSettings"] || [n containsString:@"ModuleManager"] ||
-                [n containsString:@"Detail"] || [n containsString:@"Provider"] ||
-                [n containsString:@"Repository"] || [n containsString:@"Manager"]) {
-                [out appendFormat:@"  methods:%@\n", cc_diagMethodNames(c)];
-            }
-        }
-        if (cs) free(cs);
-        cc_diagWrite(out);
-    } @catch (__unused NSException *e) {}
-}
-
-// 只读：枚举底层 provider/manager/repository 类是否存在及其方法签名。
-// 不实例化、不调用实例方法：裸 new 出未就绪实例在 SB 启动早期访问内部 ivar 会段错误崩溃。
-static void cc_diagDumpProviderIdents(void) {
-    @try {
-        const char *names[] = {"CCSModuleSettingsProvider", "CCUIModuleSettingsManager", "CCSModuleRepository"};
-        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-            Class c = objc_getClass(names[i]);
-            if (!c) {
-                cc_diagWrite([NSString stringWithFormat:@"\n%s: <absent>\n", names[i]]);
-                continue;
-            }
-            NSMutableString *out = [NSMutableString stringWithFormat:@"\n%s:\n", names[i]];
-            [out appendFormat:@"  methods:%@\n", cc_diagMethodNames(c)];
-            cc_diagWrite(out);
-        }
-    } @catch (__unused NSException *e) {}
-}
-
-static void cc_diagCollect(void) {
-    @try {
-        BOOL sb = cc_isSpringBoard();
-        cc_diagWrite([NSString stringWithFormat:@"\n===== %@ pid=%d bundle=%@ exec=%@ sb=%@ =====\n",
-                      kDiagVersion, getpid(), [[NSBundle mainBundle] bundleIdentifier],
-                      cc_diagExecPath(), sb ? @"Y" : @"N"]);
-        // 类名枚举只读运行时、不碰实例、不发实例消息，两进程都安全
-        cc_diagDumpClasses();
-        cc_diagDumpProviderIdents();
-        // 注意：Preferences 进程不再遍历 VC 树 / 读 ivar / 调 specifiers——
-        // 遍历已存在控制器读 ivar 会读到野指针，objc_retain 触发 EXC_BAD_ACCESS（diag12 实证）。
-    } @catch (__unused NSException *e) {}
+        NSBundle *bundle = (__bridge NSBundle *)object;
+        if (![bundle isKindOfClass:[NSBundle class]]) return;
+        NSString *ident = [bundle bundleIdentifier];
+        if (![ident isKindOfClass:[NSString class]]) return;
+        BOOL ccBundle = [ident isEqualToString:@"com.apple.ControlCenterSettings"] ||
+                        [ident isEqualToString:@"netskao.ccswitchdatamodule"] ||
+                        [ident isEqualToString:@"netskao.cccellularratemodule"];
+        if (!ccBundle) return;
+    } @catch (__unused NSException *e) { return; }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { cc_installAll(); cc_scan(); } @catch (__unused NSException *e) {}
+    });
 }
 
 #pragma mark - Entry
 
 __attribute__((constructor)) static void cc_merge_init(void) {
-    // DIAG：进程身份直写，不经 main queue，先确认 dylib 注入到哪些进程。
-    cc_diagCollect();
     CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), NULL,
         cc_onBundleDidLoad, (CFStringRef)NSBundleDidLoadNotification, NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately);
@@ -812,11 +664,5 @@ __attribute__((constructor)) static void cc_merge_init(void) {
                        dispatch_get_main_queue(), ^{ cc_installAll(); cc_scan(); });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ cc_installAll(); cc_scan(); });
-        // DIAG：多轮只读采集（进程启动后 + 设置页打开后）
-        cc_diagCollect();
-        for (NSNumber *t in @[@0.5, @1.5, @3.5, @6.0]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ cc_diagCollect(); });
-        }
     });
 }
