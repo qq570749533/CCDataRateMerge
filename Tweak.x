@@ -580,7 +580,8 @@ static void cc_installSettingsHooks(void) {
         BOOL any = NO;
         const char *names[] = {
             "CCUISettingsListController", "CCUISettingsModulesController",
-            "CCSProvidedListController", "PSControlCenterSettingsDetail", "PSMCCSettingsDetail"
+            "CCSProvidedListController", "PSControlCenterSettingsDetail", "PSMCCSettingsDetail",
+            "CCSHPPreferencesListController"
         };
         for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
             Class c = objc_getClass(names[i]);
@@ -595,7 +596,8 @@ static void cc_installSettingsHooks(void) {
                 NSString *cname = NSStringFromClass(c);
                 BOOL hitName = [cname containsString:@"Settings"] || [cname containsString:@"ControlCenter"] ||
                     [cname containsString:@"Provided"] || [cname hasSuffix:@"Detail"] ||
-                    [cname containsString:@"ModulesController"] || [cname containsString:@"ModuleDescription"];
+                    [cname containsString:@"ModulesController"] || [cname containsString:@"ModuleDescription"] ||
+                    [cname containsString:@"Preferences"];
                 if (!hitName) continue;
                 BOOL has = class_getInstanceMethod(c, @selector(_repopulateModuleData)) ||
                            class_getInstanceMethod(c, NSSelectorFromString(@"_identifiersInSection:")) ||
