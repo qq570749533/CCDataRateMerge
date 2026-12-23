@@ -49,9 +49,9 @@ jobs:
       - name: Build Package
         run: |
           set -euo pipefail
-          make clean THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
-          make all THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
-          make stage THEOS_PACKAGE_SCHEME=rootless TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make clean THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1 TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make all THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1 TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+          make stage THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1 TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
           sh scripts/pack-deb.sh
 
       - name: 校验架构（arm64e）
