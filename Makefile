@@ -7,7 +7,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = CCDataRateMerge
 CCDataRateMerge_FILES = Tweak.x
 CCDataRateMerge_FRAMEWORKS = UIKit Foundation
-CCDataRateMerge_CFLAGS = -fobjc-arc -Wno-unused-variable -Wno-unused-value -Wno-deprecated-declarations -Wno-nullability-completeness -Wno-unused-function -Wno-incompatible-pointer-types
+CCDataRateMerge_CFLAGS = -Os -fobjc-arc -Wno-unused-variable -Wno-unused-value -Wno-deprecated-declarations -Wno-nullability-completeness -Wno-unused-function -Wno-incompatible-pointer-types
 CCDataRateMerge_LDFLAGS = -install_name /Library/MobileSubstrate/DynamicLibraries/CCDataRateMerge.dylib
 
 include $(THEOS_MAKE_PATH)/tweak.mk
@@ -15,7 +15,7 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 # rootless 口径：control 架构字段固定 iphoneos-arm64e
 before-package::
 	@if [ -f "$(THEOS_STAGING_DIR)/DEBIAN/control" ]; then \
-		sed -i '' 's/^Architecture:.*/Architecture: iphoneos-arm64e/' "$(THEOS_STAGING_DIR)/DEBIAN/control"; \
+		sed -i 's/^Architecture:.*/Architecture: iphoneos-arm64e/' "$(THEOS_STAGING_DIR)/DEBIAN/control"; \
 	fi
 
 after-install::

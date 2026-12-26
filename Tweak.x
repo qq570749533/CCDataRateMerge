@@ -5,24 +5,23 @@
 
 // 合并 CCSwitchData（切 SIM）与 CCCellularRate（切 5G/4G）：
 //  - 在 Data 菜单内联复用 Rate 原生 5G/4G 菜单项（原生 handler + 勾选态）；
-//  - 设置页隐藏 Rate 模块行；
 //  - 拦截 Data 主动退出整个 CC 面板，仅保留框架自身的菜单收起/手势收起。
 
 static NSString *const kRateIdentPrefix = @"cc_merge_rate_";
 static NSString *const kRateModuleIdent = @"netskao.cccellularratemodule";
 
 static id gDataCvc = nil;
-static id gRateCtl = nil, gRateCvc = nil, gRateModule = nil;
+static id gRateCvc = nil, gRateModule = nil;
 static id gManager = nil;
 static BOOL gLocated = NO;
 
 static IMP origSetMenuItems = NULL;
-static BOOL gHooked = NO, gCtlHooked = NO;
+static IMP origDataButtonTapped = NULL;
+static BOOL gHooked = NO, gCtlHooked = NO, gDataTapHooked = NO;
 
 static void cc_appendRateItems(id self);
 static void cc_tryHook(void);
 static void cc_installCtlHooks(void);
-static void cc_installSettingsHooks(void);
 static void cc_installSBHooks(void);
 
 #pragma mark - 工具
@@ -81,7 +80,7 @@ static void cc_resolve(UIView *v) {
                 NSInteger hit = module ? cc_classHit([module class]) : 0;
                 if (hit == 0 && ident) hit = hitData(ident) ? 1 : (hitRate(ident) ? 2 : 0);
                 if (hit == 1) { gDataCvc = cvc; return; }
-                if (hit == 2) { gRateCtl = r; gRateCvc = cvc; gRateModule = module; return; }
+                if (hit == 2) { gRateCvc = cvc; gRateModule = module; return; }
             }
             r = [r nextResponder];
         }
@@ -139,16 +138,6 @@ static void cc_ensureRateInstance(void) {
     } @catch (__unused NSException *e) {}
 }
 
-// 隐藏 Rate 模块面板按钮视图（保留控制器实例，合并菜单仍可复用其原生 5G/4G 项）
-static void cc_hideRate(void) {
-    @try {
-        if (!gRateCtl) return;
-        if (![gRateCtl isKindOfClass:[UIViewController class]]) return;
-        UIView *v = [(UIViewController *)gRateCtl view];
-        if (v && !v.hidden) v.hidden = YES;
-    } @catch (__unused NSException *e) {}
-}
-
 static NSTimeInterval gLastFullScan = 0;
 
 static void cc_scan(void) {
@@ -161,7 +150,6 @@ static void cc_scan(void) {
             gLocated = (gDataCvc && gRateCvc);
         }
         cc_ensureRateInstance();
-        cc_hideRate();
     } @catch (__unused NSException *e) {}
 }
 
@@ -177,7 +165,6 @@ static void cc_scanThrottled(void) {
 static void cc_installAll(void) {
     cc_tryHook();
     cc_installCtlHooks();
-    cc_installSettingsHooks();
     cc_installSBHooks();
 }
 
@@ -218,6 +205,64 @@ static void cc_openNative(id cvc) {
         if (![cvc respondsToSelector:@selector(buttonTapped:forEvent:)]) return;
         [cvc performSelector:@selector(buttonTapped:forEvent:) withObject:nil withObject:nil];
     } @catch (__unused NSException *e) {}
+}
+
+// 单击后沿 responder 链复刻长按的两步流程：
+//   步1 _expandFromClickInteraction:（resp[6] C18ModuleView，展开容器）
+//   步2 performTapFromLongPress（resp[3] C18ButtonModuleView，弹菜单，长按实证入口）
+// 再兜底 presentContextMenu / expandModule。两步各自独立 @try，前一步不影响后一步。
+// performTapFromLongPress 内部会回环 buttonTapped，由 gInDataTap 断环（重入分支只跑 orig，不再触发）。
+static UIResponder *cc_findResponder(id start, SEL sel) {
+    @try {
+        UIResponder *r = start;
+        while (r) {
+            if ([r respondsToSelector:sel]) return r;
+            r = r.nextResponder;
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+static void cc_triggerMenu(id start) {
+    @try {
+        // 步1：展开容器（object 入口，传 nil）
+        SEL sExpand = NSSelectorFromString(@"_expandFromClickInteraction:");
+        UIResponder *r1 = cc_findResponder(start, sExpand);
+        if (r1) ((void (*)(id, SEL, id))objc_msgSend)(r1, sExpand, nil);
+
+        // 步2：弹菜单（plain，长按同源入口）
+        SEL sLong = NSSelectorFromString(@"performTapFromLongPress");
+        UIResponder *r2 = cc_findResponder(start, sLong);
+        if (r2) { ((void (*)(id, SEL))objc_msgSend)(r2, sLong); return; }
+
+        // 兜底：presentContextMenu
+        SEL sCtx = NSSelectorFromString(@"presentContextMenu");
+        UIResponder *r3 = cc_findResponder(start, sCtx);
+        if (r3) { ((void (*)(id, SEL))objc_msgSend)(r3, sCtx); return; }
+
+        // 兜底：基类展开
+        SEL sModule = NSSelectorFromString(@"expandModule");
+        UIResponder *r4 = cc_findResponder(start, sModule);
+        if (r4) ((void (*)(id, SEL))objc_msgSend)(r4, sModule);
+    } @catch (__unused NSException *e) {}
+}
+
+// 防重入：performTapFromLongPress 内部会回调本模块 buttonTapped，若再次 triggerMenu 会
+// 形成 buttonTapped→triggerMenu→performTapFromLongPress→buttonTapped 的无限递归。
+static BOOL gInDataTap = NO;
+
+static void cc_dataButtonTapped_hook(id self, SEL _cmd, id a, id b) {
+    if (gInDataTap) {
+        // 重入：只跑原始逻辑，不再触发菜单入口，断开递归环
+        if (origDataButtonTapped)
+            ((void (*)(id, SEL, id, id))origDataButtonTapped)(self, _cmd, a, b);
+        return;
+    }
+    gInDataTap = YES;
+    if (origDataButtonTapped)
+        ((void (*)(id, SEL, id, id))origDataButtonTapped)(self, _cmd, a, b);
+    cc_triggerMenu(self);
+    gInDataTap = NO;
 }
 
 #pragma mark - 菜单注入
@@ -328,14 +373,25 @@ static void cc_itemLayout_hook(id self, SEL _cmd) {
 
 static void cc_tryHook(void) {
     @try {
-        if (gHooked) return;
         Class c = objc_getClass("CCSwitchDataModuleViewController");
         if (!c) return;
-        Method m = class_getInstanceMethod(c, @selector(setMenuItems:));
-        if (!m) return;
-        origSetMenuItems = method_getImplementation(m);
-        class_replaceMethod(c, @selector(setMenuItems:), (IMP)cc_setMenuItems_hook, method_getTypeEncoding(m));
-        gHooked = YES;
+        if (!gHooked) {
+            Method m = class_getInstanceMethod(c, @selector(setMenuItems:));
+            if (m) {
+                origSetMenuItems = method_getImplementation(m);
+                class_replaceMethod(c, @selector(setMenuItems:), (IMP)cc_setMenuItems_hook, method_getTypeEncoding(m));
+                gHooked = YES;
+            }
+        }
+        if (!gDataTapHooked) {
+            Method m = class_getInstanceMethod(c, @selector(buttonTapped:forEvent:));
+            if (m) {
+                origDataButtonTapped = method_getImplementation(m);
+                class_replaceMethod(c, @selector(buttonTapped:forEvent:),
+                                    (IMP)cc_dataButtonTapped_hook, method_getTypeEncoding(m));
+                gDataTapHooked = YES;
+            }
+        }
     } @catch (__unused NSException *e) {}
 }
 
@@ -354,169 +410,6 @@ static void cc_installCtlHooks(void) {
     } @catch (__unused NSException *e) {}
 }
 
-#pragma mark - 设置页（Preferences 进程）隐藏 Rate 行
-// 口径：只读返回层剔除 Rate 标识/行 + 显示层隐藏 cell、行高归零；
-// 不写 self 的 NSMutableArray/NSMutableDictionary，不碰 repopulate/viewWillAppear。
-
-// 从 PSSpecifier 的 _properties 字典读模块标识（键数组静态化，避免逐条临时分配）
-static const NSArray *cc_specIdentKeys(void) {
-    static NSArray *keys;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        keys = @[@"EvoCenterModuleIdentifier", @"identifier", @"moduleIdentifier"];
-    });
-    return keys;
-}
-
-static NSString *cc_specModuleIdent(id sp) {
-    @try {
-        id props = ivarObj(sp, "_properties");
-        if ([props isKindOfClass:[NSDictionary class]]) {
-            for (NSString *k in cc_specIdentKeys()) {
-                id v = [(NSDictionary *)props objectForKey:k];
-                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
-            }
-        }
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
-
-static NSArray *cc_filterIdents(NSArray *src) {
-    @try {
-        if (![src isKindOfClass:[NSArray class]]) return src;
-        NSMutableArray *out = [NSMutableArray array];
-        for (id x in src) { if (![x isEqualToString:kRateModuleIdent]) [out addObject:x]; }
-        return out;
-    } @catch (__unused NSException *e) { return src; }
-}
-
-static NSArray *cc_filterSpecifiers(NSArray *src) {
-    @try {
-        if (![src isKindOfClass:[NSArray class]]) return src;
-        NSMutableArray *out = [NSMutableArray array];
-        for (id sp in src) { if (![cc_specModuleIdent(sp) isEqualToString:kRateModuleIdent]) [out addObject:sp]; }
-        return out;
-    } @catch (__unused NSException *e) { return src; }
-}
-
-static IMP origIdentsInSection = NULL;
-static IMP origSpecifiersForIdents = NULL;
-static IMP origSpecifiers = NULL;
-static IMP origSpecifierAtIndex = NULL;
-static IMP origIdentAtIndex = NULL;
-static IMP origCellForRow = NULL;
-static IMP origHeightForRow = NULL;
-static BOOL gSettingsHooked = NO;
-
-static NSArray *hk_identsInSection(id self, SEL _cmd, NSInteger section) {
-    NSArray *orig = origIdentsInSection ? ((NSArray *(*)(id, SEL, NSInteger))origIdentsInSection)(self, _cmd, section) : nil;
-    return cc_filterIdents(orig);
-}
-
-static NSArray *hk_specifiersForIdents(id self, SEL _cmd, NSArray *idents) {
-    NSArray *orig = origSpecifiersForIdents ? ((NSArray *(*)(id, SEL, id))origSpecifiersForIdents)(self, _cmd, idents) : nil;
-    return cc_filterSpecifiers(orig);
-}
-
-static NSArray *hk_specifiers(id self, SEL _cmd) {
-    NSArray *orig = origSpecifiers ? ((NSArray *(*)(id, SEL))origSpecifiers)(self, _cmd) : nil;
-    return cc_filterSpecifiers(orig);
-}
-
-// 主动调框架内部方法取该行模块标识（只读，不改任何集合）；
-// 同一行在 cellForRow/heightForRow 间复用结果，避免重复读 ivar/字典。
-static SEL sSelIdentAtIndex = NULL;
-static SEL sSelSpecAtIndex = NULL;
-static NSIndexPath *sLastIp = nil;
-static NSString *sLastIdent = nil;
-
-static NSString *cc_rowIdent(id self, NSIndexPath *ip) {
-    @try {
-        if (!sSelIdentAtIndex) {
-            sSelIdentAtIndex = NSSelectorFromString(@"_identifierAtIndexPath:");
-            sSelSpecAtIndex = NSSelectorFromString(@"specifierAtIndexPath:");
-        }
-        if (sLastIp && [sLastIp isEqual:ip]) return sLastIdent;
-        NSString *ident = nil;
-        if (origIdentAtIndex) {
-            id v = ((id (*)(id, SEL, id))origIdentAtIndex)(self, sSelIdentAtIndex, ip);
-            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) ident = v;
-        }
-        if (!ident && origSpecifierAtIndex) {
-            id sp = ((id (*)(id, SEL, id))origSpecifierAtIndex)(self, sSelSpecAtIndex, ip);
-            ident = cc_specModuleIdent(sp);
-        }
-        sLastIp = ip;
-        sLastIdent = ident;
-        return ident;
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
-
-static UITableViewCell *hk_cellForRow(id self, SEL _cmd, __unused id tv, NSIndexPath *ip) {
-    UITableViewCell *cell = origCellForRow ? ((UITableViewCell *(*)(id, SEL, id, id))origCellForRow)(self, _cmd, tv, ip) : nil;
-    NSString *ident = cc_rowIdent(self, ip);
-    @try { cell.hidden = [ident isEqualToString:kRateModuleIdent]; } @catch (__unused NSException *e) {}
-    return cell;
-}
-
-static CGFloat hk_heightForRow(id self, SEL _cmd, __unused id tv, NSIndexPath *ip) {
-    @try {
-        NSString *ident = cc_rowIdent(self, ip);
-        if ([ident isEqualToString:kRateModuleIdent]) return 0;
-    } @catch (__unused NSException *e) {}
-    return origHeightForRow ? ((CGFloat (*)(id, SEL, id, id))origHeightForRow)(self, _cmd, tv, ip) : 44.0;
-}
-
-static void cc_installSettingsHooks(void) {
-    @try {
-        if (gSettingsHooked) return;
-        Class c = objc_getClass("CCUISettingsListController");
-        if (!c) return;
-
-        SEL s1 = NSSelectorFromString(@"_identifiersInSection:");
-        Method m1 = class_getInstanceMethod(c, s1);
-        if (m1) {
-            origIdentsInSection = method_getImplementation(m1);
-            class_replaceMethod(c, s1, (IMP)hk_identsInSection, method_getTypeEncoding(m1));
-        }
-        SEL s2 = NSSelectorFromString(@"_specifiersForIdentifiers:");
-        Method m2 = class_getInstanceMethod(c, s2);
-        if (m2) {
-            origSpecifiersForIdents = method_getImplementation(m2);
-            class_replaceMethod(c, s2, (IMP)hk_specifiersForIdents, method_getTypeEncoding(m2));
-        }
-        Method m3 = class_getInstanceMethod(c, @selector(specifiers));
-        if (m3) {
-            origSpecifiers = method_getImplementation(m3);
-            class_replaceMethod(c, @selector(specifiers), (IMP)hk_specifiers, method_getTypeEncoding(m3));
-        }
-
-        SEL s5 = NSSelectorFromString(@"specifierAtIndexPath:");
-        Method m5 = class_getInstanceMethod(c, s5);
-        if (m5) origSpecifierAtIndex = method_getImplementation(m5);
-
-        SEL s6 = NSSelectorFromString(@"_identifierAtIndexPath:");
-        Method m6 = class_getInstanceMethod(c, s6);
-        if (m6) origIdentAtIndex = method_getImplementation(m6);
-
-        SEL s7 = NSSelectorFromString(@"tableView:cellForRowAtIndexPath:");
-        Method m7 = class_getInstanceMethod(c, s7);
-        if (m7) {
-            origCellForRow = method_getImplementation(m7);
-            class_replaceMethod(c, s7, (IMP)hk_cellForRow, method_getTypeEncoding(m7));
-        }
-
-        SEL s8 = NSSelectorFromString(@"tableView:heightForRowAtIndexPath:");
-        Method m8 = class_getInstanceMethod(c, s8);
-        if (m8) {
-            origHeightForRow = method_getImplementation(m8);
-            class_replaceMethod(c, s8, (IMP)hk_heightForRow, method_getTypeEncoding(m8));
-        }
-
-        gSettingsHooked = YES;
-    } @catch (__unused NSException *e) {}
-}
 
 #pragma mark - 拦截 Data 模块主动退出整个 CC 面板
 // 切 SIM 后 Data 动作回调主动调 SBControlCenterController dismissAnimated: 退出整个面板；
